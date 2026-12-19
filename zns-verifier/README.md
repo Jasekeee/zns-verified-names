@@ -176,10 +176,13 @@ lookalike names (planned: `a1ice` vs `alice` warning).
   requests") or times out. We restart the sync engine from the last committed
   checkpoint (each batch is one SQLite transaction), so no block is skipped or
   applied twice. It costs time, not correctness.
+  The stream can also stall with no error at all: on Dec 19 a wallet sync
+  sat at block 4,711,956 for ten minutes. A watchdog now restarts the
+  engine from the checkpoint after 45 s without a committed batch.
 - **Sync is not over Nym.** seer-sync opens its own gRPC connection; routing
   it through a mixnet is future work.
-- **Sync time.** A from-scratch testnet sync took 7 min 52 s (Dec 19, 2026,
-  including two stream resets). Mainnet: 3 min 19 s. `make demo-fast` took
+- **Sync time.** A from-scratch testnet sync took between 3 min 17 s and
+  7 min 52 s (Dec 19, 2026, depending on stream resets). Mainnet: 3 min 19 s. `make demo-fast` took
   27 s, but it trusts the snapshot up to its block.
 - **Expiry is not enforced.** As in zns-resolver, the mint owns the term clock.
   We report `expires_at`, but we do not judge it.

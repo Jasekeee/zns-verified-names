@@ -265,6 +265,9 @@ impl LocalRegistry {
         while tokio::time::Instant::now() < deadline {
             let engine = seer_sync::run(self.net.registry_ufvk, &network, &account);
             tokio::pin!(engine);
+            // A lightwalletd stream can stall without an error. Restart from
+            // the checkpoint when the registry has not advanced for a while.
+            let mut progress = (self.synced_height()?.unwrap_or(0), tokio::time::Instant::now());
             loop {
                 tokio::select! {
                     result = &mut engine => {
@@ -280,6 +283,13 @@ impl LocalRegistry {
                     }
                     _ = tokio::time::sleep(Duration::from_millis(500)) => {
                         let reached = self.synced_height()?.unwrap_or(0);
+                        if reached != progress.0 {
+                            progress = (reached, tokio::time::Instant::now());
+                        } else if progress.1.elapsed() > STALL_LIMIT {
+                            last_error = format!("no progress for {} s at block {reached}", STALL_LIMIT.as_secs());
+                            tracing::warn!(error = %last_error, "sync stalled; resuming from checkpoint");
+                            break;
+                        }
                         if reached >= tip {
                             // Batches commit atomically, so stopping between them is safe.
                             return self.finish_sync(SyncOutcome { from, to: reached, tip });
@@ -364,6 +374,9 @@ impl LocalRegistry {
         Ok(rows.into_iter().map(Record::from).collect())
     }
 }
+
+/// How long a sync may go without committing a batch before it is restarted.
+const STALL_LIMIT: Duration = Duration::from_secs(45);
 
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
