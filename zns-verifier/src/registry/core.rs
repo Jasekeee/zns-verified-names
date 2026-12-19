@@ -679,10 +679,12 @@ pub(crate) fn ensure_verdict_table(conn: &Connection) -> rusqlite::Result<()> {
     )
 }
 
+/// zns-verifier: one disagreeing row: name, action, height, engine verdict,
+/// zns-verify verdict, txid.
+pub(crate) type VerdictRow = (String, String, u32, bool, bool, [u8; 32]);
+
 /// zns-verifier: (checked, disagreements) and the disagreeing rows.
-pub(crate) fn verdict_summary(
-    conn: &Connection,
-) -> rusqlite::Result<(u64, Vec<(String, String, u32, bool, bool, [u8; 32])>)> {
+pub(crate) fn verdict_summary(conn: &Connection) -> rusqlite::Result<(u64, Vec<VerdictRow>)> {
     ensure_verdict_table(conn)?;
     let checked: u64 = conn.query_row("SELECT COUNT(*) FROM transition_checks", [], |r| r.get(0))?;
     let mut stmt = conn.prepare(

@@ -250,7 +250,7 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 | ResolveError::Disputed { .. })) => {
                     if let ResolveError::ResolverDisagrees { name, chain, resolver, fields } = &e {
                         let url = snapshot.as_ref().map_or("?", |s| s.url.as_str());
-                        show::lie_about_name(name, url, resolver.as_ref(), chain.as_ref(), fields);
+                        show::lie_about_name(name, url, resolver.as_deref(), chain.as_deref(), fields);
                     } else {
                         eprintln!("REFUSED: {e}");
                     }

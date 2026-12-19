@@ -74,9 +74,9 @@ pub enum ResolveError {
         /// Fields that differ (`["missing"]` if one side lacks the name).
         fields: Vec<&'static str>,
         /// Chain answer, if any.
-        chain: Option<Record>,
+        chain: Option<Box<Record>>,
         /// Resolver answer, if any.
-        resolver: Option<Record>,
+        resolver: Option<Box<Record>>,
     },
     /// The two admission checks disagree on the transaction behind the
     /// current record, so the record is not sent to.
@@ -122,7 +122,12 @@ pub fn resolve(
                 _ => vec!["missing"],
             };
             if !fields.is_empty() {
-                return Err(ResolveError::ResolverDisagrees { name, fields, chain, resolver: served });
+                return Err(ResolveError::ResolverDisagrees {
+                    name,
+                    fields,
+                    chain: chain.map(Box::new),
+                    resolver: served.map(Box::new),
+                });
             }
             Some(true)
         }
