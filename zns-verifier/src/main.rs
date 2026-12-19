@@ -120,6 +120,17 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     report.local_height,
                     report.resolver_height.map_or("?".into(), |h| h.to_string())
                 );
+                println!(
+                    "two checks  {} name transactions judged by the zns-resolver engine and by zns-verify::authorized_transition; {} disagreements",
+                    report.transitions_checked,
+                    report.disputed.len()
+                );
+                for d in &report.disputed {
+                    println!(
+                        "  DISPUTED {} {} at {} (tx {}): engine {} / zns-verify {}",
+                        d.name, d.action, d.height, d.txid, d.engine, d.zns_verify
+                    );
+                }
                 for e in &report.entries {
                     let line = match &e.status {
                         EntryStatus::Verified => "verified".to_string(),
@@ -169,7 +180,8 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 | ResolveError::NotRegistered { .. }
                 | ResolveError::ResolverKeyMismatch { .. }
                 | ResolveError::ResolverDisagrees { .. }
-                | ResolveError::InvalidName(_))) => {
+                | ResolveError::InvalidName(_)
+                | ResolveError::Disputed { .. })) => {
                     eprintln!("REFUSED: {e}");
                     if let ResolveError::ResolverDisagrees { chain, resolver, .. } = &e {
                         eprintln!(

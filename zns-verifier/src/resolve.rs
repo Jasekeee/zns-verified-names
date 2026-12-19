@@ -59,6 +59,19 @@ pub enum ResolveError {
         /// Resolver answer, if any.
         resolver: Option<Record>,
     },
+    /// The two admission checks disagree on the transaction behind the
+    /// current record, so the record is not sent to.
+    #[error("{name}: the two admission checks disagree on tx {txid} (engine {engine}, zns-verify {zns_verify}); refusing")]
+    Disputed {
+        /// Normalized name.
+        name: String,
+        /// Disputed transaction.
+        txid: String,
+        /// Engine verdict.
+        engine: bool,
+        /// zns-verify verdict.
+        zns_verify: bool,
+    },
     /// Local registry failure.
     #[error(transparent)]
     Local(#[from] LocalError),
@@ -94,6 +107,18 @@ pub async fn resolve(
                     resolver: served,
                 })
             }
+        }
+    }
+
+    if let Some(record) = &chain {
+        let (_, disputed) = local.second_opinion()?;
+        if let Some(d) = disputed.into_iter().find(|d| d.txid == record.txid) {
+            return Err(ResolveError::Disputed {
+                name,
+                txid: d.txid,
+                engine: d.engine,
+                zns_verify: d.zns_verify,
+            });
         }
     }
 

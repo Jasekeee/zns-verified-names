@@ -108,6 +108,11 @@ impl Lineage {
         facts.retirements.iter().any(|r| self.live.contains(&r.nf))
     }
 
+    /// zns-verifier: the live anchors, for the zns_verify second opinion.
+    pub(crate) fn live_nullifiers(&self) -> impl Iterator<Item = &AnchorNf> {
+        self.live.iter()
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.live.len()
     }

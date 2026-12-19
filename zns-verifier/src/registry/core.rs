@@ -520,6 +520,13 @@ fn apply_transaction(
         .iter()
         .any(|r| live_names.contains(&TipNf::from_revealed(&r.nf)));
 
+    // zns-verifier: second opinion from zns_verify::authorized_transition on
+    // the same facts; compared with the engine's verdict at every exit below.
+    let second = second_opinion(note, binding.as_ref(), tx_facts, lineage, live_names);
+    let verdict = |engine: bool| {
+        record_verdicts(db_tx, &candidate.txid, candidate.name(), note.action(), height, engine, second)
+    };
+
     match note.action() {
         Action::Claim => {
             // Gate: claim. The anchor spend and the
@@ -532,6 +539,7 @@ fn apply_transaction(
                 && !spent_a_live_name
                 && !tx_facts.adoptions.is_empty();
             if !law_ok {
+                verdict(false)?;
                 log_orphaned_tip_spends(db_tx, live_names, tx_facts, height, &candidate.txid)?;
                 return Ok(false);
             }
@@ -541,10 +549,12 @@ fn apply_transaction(
             let Some(expected_prev) =
                 notes::check_chain_rule(binding.as_ref().map(|b| &b.tip), note)
             else {
+                verdict(false)?;
                 admission_dropped("chain rule", candidate.name(), &candidate.txid, height);
                 return Ok(false);
             };
 
+            verdict(true)?;
             let nullifier = TipNf::from_scan(candidate.nf);
             if record_candidate(db_tx, candidate, law, &expected_prev, &nullifier)? {
                 live_names.insert(nullifier);
@@ -567,6 +577,7 @@ fn apply_transaction(
                 live_names.contains(&nf) && tip_nf != Some(nf)
             });
             if !tip_consumed || spent_other_live {
+                verdict(false)?;
                 log_orphaned_tip_spends(db_tx, live_names, tx_facts, height, &candidate.txid)?;
                 return Ok(false);
             }
@@ -576,9 +587,11 @@ fn apply_transaction(
             let Some(expected_prev) =
                 notes::check_chain_rule(binding.as_ref().map(|b| &b.tip), note)
             else {
+                verdict(false)?;
                 log_orphaned_tip_spends(db_tx, live_names, tx_facts, height, &candidate.txid)?;
                 return Ok(false);
             };
+            verdict(true)?;
 
             // The mint owns the term and liveness clocks (§4.5): its
             // tracker decides at acceptance whether an update renews
@@ -601,6 +614,117 @@ fn apply_transaction(
             }
             Ok(false)
         }
+    }
+}
+
+// zns-verifier: the second, independent check. ---------------------------
+
+/// zns-verifier: `zns_verify::authorized_transition` over the facts the
+/// engine used for the same decision.
+fn second_opinion(
+    note: &NameNote<'_>,
+    binding: Option<&LiveTip>,
+    facts: &TxAnchorFacts,
+    lineage: &Lineage,
+    live_names: &HashSet<TipNf>,
+) -> bool {
+    let revealed: Vec<[u8; 32]> = facts.retirements.iter().map(|r| *r.nf.as_bytes()).collect();
+    let live: Vec<[u8; 32]> = live_names.iter().map(|n| *n.as_bytes()).collect();
+    let anchors: Vec<[u8; 32]> = lineage.live_nullifiers().map(|n| *n.as_bytes()).collect();
+    zns_verify::authorized_transition(&zns_verify::Transition {
+        note,
+        tip: binding.map(|b| &b.tip),
+        tip_nullifier: binding.map(|b| b.nullifier.as_bytes()),
+        revealed: &revealed,
+        live_names: &live,
+        live_anchors: &anchors,
+        single_name_note: facts.name_notes == 1,
+        // A claim's only zero-value registry output is its successor anchor.
+        claim_successor: facts.adoptions.len() == 1,
+    })
+}
+
+/// zns-verifier: stores both verdicts for one Name Note transaction. A row
+/// with `engine != zns_verify` is a disagreement, surfaced by `verify` and
+/// refused by `resolve` while it is the name's current record.
+fn record_verdicts(
+    db_tx: &Transaction<'_>,
+    txid: &[u8; 32],
+    name: &str,
+    action: Action,
+    height: u32,
+    engine: bool,
+    zns_verify: bool,
+) -> rusqlite::Result<()> {
+    if engine != zns_verify {
+        tracing::warn!(name, height, engine, zns_verify, "admission checks disagree");
+        #[cfg(test)]
+        test_divergence::seen(name, action, engine, zns_verify);
+    }
+    ensure_verdict_table(db_tx)?;
+    db_tx.execute(
+        "INSERT OR REPLACE INTO transition_checks (txid, name, action, height, engine, zns_verify)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![txid.to_vec(), name, action.as_str(), height, engine, zns_verify],
+    )?;
+    Ok(())
+}
+
+/// zns-verifier: verdict log table (rewound with the rest of the registry).
+pub(crate) fn ensure_verdict_table(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS transition_checks (
+            txid BLOB PRIMARY KEY, name TEXT NOT NULL, action TEXT NOT NULL,
+            height INTEGER NOT NULL, engine INTEGER NOT NULL, zns_verify INTEGER NOT NULL)",
+    )
+}
+
+/// zns-verifier: (checked, disagreements) and the disagreeing rows.
+pub(crate) fn verdict_summary(
+    conn: &Connection,
+) -> rusqlite::Result<(u64, Vec<(String, String, u32, bool, bool, [u8; 32])>)> {
+    ensure_verdict_table(conn)?;
+    let checked: u64 = conn.query_row("SELECT COUNT(*) FROM transition_checks", [], |r| r.get(0))?;
+    let mut stmt = conn.prepare(
+        "SELECT name, action, height, engine, zns_verify, txid FROM transition_checks
+         WHERE engine != zns_verify ORDER BY height",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            let txid: Vec<u8> = r.get(5)?;
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?,
+                txid.try_into().map_err(|_| corrupt_record())?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok((checked, rows))
+}
+
+#[cfg(test)]
+pub(crate) mod test_divergence {
+    use std::cell::RefCell;
+    use zns_verify::Action;
+    use std::cell::Cell;
+    thread_local! {
+        static SEEN: RefCell<Vec<(String, &'static str, bool, bool)>> = const { RefCell::new(Vec::new()) };
+        static EXPECTED: Cell<bool> = const { Cell::new(false) };
+    }
+    /// Every vendored admission test is also a differential test: a
+    /// disagreement panics unless the test declared it with [`expect`].
+    pub(crate) fn seen(name: &str, action: Action, engine: bool, zns_verify: bool) {
+        if !EXPECTED.with(Cell::get) {
+            panic!(
+                "engine and zns_verify::authorized_transition disagree on {name} {}: engine={engine} zns_verify={zns_verify}",
+                action.as_str()
+            );
+        }
+        SEEN.with(|s| s.borrow_mut().push((name.to_string(), action.as_str(), engine, zns_verify)));
+    }
+    /// Declares that this test exercises a known disagreement.
+    pub(crate) fn expect() {
+        EXPECTED.with(|e| e.set(true));
+    }
+    pub(crate) fn take() -> Vec<(String, &'static str, bool, bool)> {
+        SEEN.with(|s| std::mem::take(&mut *s.borrow_mut()))
     }
 }
 
@@ -760,6 +884,9 @@ pub(crate) fn rewind(conn: &Connection, to: Cursor) -> rusqlite::Result<()> {
 
     tx.execute("DELETE FROM name_events WHERE height > ?1", params![kept])?;
     tx.execute("DELETE FROM anchor_facts WHERE height > ?1", params![kept])?;
+    // zns-verifier: the verdict log rewinds with the facts.
+    ensure_verdict_table(&tx)?;
+    tx.execute("DELETE FROM transition_checks WHERE height > ?1", params![kept])?;
     tx.execute(
         "UPDATE anchor_facts
          SET spent_height = NULL, spent_tx_index = NULL, spent_action_index = NULL
@@ -1931,6 +2058,9 @@ mod admission {
     /// name's tip is the proof the mint made it.
     #[test]
     fn an_update_that_also_spends_an_anchor_is_admitted() {
+        // zns-verifier: known disagreement. zns_verify::authorized_transition
+        // requires an update to reveal no live anchor; this engine admits it.
+        super::test_divergence::expect();
         let conn = db();
         let tx = conn.unchecked_transaction().unwrap();
         let (lineage, mut live_names, tip, cmx) = claim_alice(&tx);
@@ -1952,6 +2082,13 @@ mod admission {
         );
         assert!(lineage.spends_live_anchor(&law.facts));
         apply_transaction(&tx, &update, &law, &lineage, &mut live_names).unwrap();
+        // zns-verifier: both verdicts were recorded, and they differ.
+        assert_eq!(
+            super::test_divergence::take(),
+            vec![("alice".to_string(), "update", true, false)]
+        );
+        let (_, disputed) = super::verdict_summary(&tx).unwrap();
+        assert_eq!(disputed.len(), 1);
 
         // The update is admitted and becomes alice's binding.
         assert_eq!(

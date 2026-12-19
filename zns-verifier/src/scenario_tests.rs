@@ -164,6 +164,20 @@ async fn unregistered_and_unsynced_are_refusals() {
     assert!(matches!(err, ResolveError::InvalidName(_)));
 }
 
+#[tokio::test]
+async fn a_record_the_two_checks_disagree_on_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = local(&dir);
+    let rec = fixture().remove(0);
+    reg.mark_disputed_for_test(&rec.name, &rec.txid, rec.height);
+    let err = resolve(&reg, &rec.name, None).await.unwrap_err();
+    assert!(matches!(err, ResolveError::Disputed { engine: true, zns_verify: false, .. }));
+    // Other names are unaffected.
+    assert!(resolve(&reg, "astanavoter", None).await.is_ok());
+    let (checked, disputed) = reg.second_opinion().unwrap();
+    assert_eq!((checked, disputed.len()), (1, 1));
+}
+
 #[test]
 fn records_newer_than_local_sync_are_pending_not_alarms() {
     let chain: BTreeMap<String, Record> =

@@ -75,6 +75,23 @@ impl From<Registration> for Record {
     }
 }
 
+/// A Name Note transaction on which the two admission checks disagree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Disputed {
+    /// Name.
+    pub name: String,
+    /// Action of the disputed note.
+    pub action: String,
+    /// Block height.
+    pub height: u32,
+    /// Transaction id (explorer byte order).
+    pub txid: String,
+    /// Verdict of the zns-resolver admission engine.
+    pub engine: bool,
+    /// Verdict of `zns_verify::authorized_transition`.
+    pub zns_verify: bool,
+}
+
 /// Result of one sync to the chain tip.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct SyncOutcome {
@@ -176,6 +193,26 @@ impl LocalRegistry {
         } else {
             Err(LocalError::Sync(format!("{last_error} (reached {reached}, tip {tip})")))
         }
+    }
+
+    /// How many Name Note transactions were judged by both checks, and the
+    /// ones where they disagree.
+    pub fn second_opinion(&self) -> Result<(u64, Vec<Disputed>), LocalError> {
+        let conn = self.db.lock();
+        let (checked, rows) = core::verdict_summary(&conn)?;
+        Ok((
+            checked,
+            rows.into_iter()
+                .map(|(name, action, height, engine, zns_verify, txid)| Disputed {
+                    name,
+                    action,
+                    height,
+                    txid: TxId::from_bytes(txid).to_string(),
+                    engine,
+                    zns_verify,
+                })
+                .collect(),
+        ))
     }
 
     /// Every current registration, ordered by name.
@@ -285,6 +322,22 @@ impl LocalRegistry {
             .expect("checkpoint");
         }
         reg
+    }
+}
+
+#[cfg(test)]
+impl LocalRegistry {
+    /// Test helper: records a disagreement for `txid` (explorer order).
+    pub(crate) fn mark_disputed_for_test(&self, name: &str, txid_hex: &str, height: u32) {
+        let conn = self.db.lock();
+        core::ensure_verdict_table(&conn).expect("table");
+        let txid = TxId::from_hex(txid_hex).expect("txid hex");
+        conn.execute(
+            "INSERT INTO transition_checks (txid, name, action, height, engine, zns_verify)
+             VALUES (?1, ?2, 'update', ?3, 1, 0)",
+            rusqlite::params![txid.as_ref().to_vec(), name, height],
+        )
+        .expect("insert");
     }
 }
 

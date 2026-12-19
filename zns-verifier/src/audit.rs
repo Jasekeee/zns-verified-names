@@ -76,6 +76,11 @@ pub struct AuditReport {
     /// Whether the resolver's `status.viewing_key` equals the pinned key.
     /// `false` is an alarm: it indexes some other registry.
     pub viewing_key_matches_pinned: bool,
+    /// Name Note transactions judged by both admission checks.
+    pub transitions_checked: u64,
+    /// Transactions where the zns-resolver engine and
+    /// `zns_verify::authorized_transition` disagree.
+    pub disputed: Vec<crate::local::Disputed>,
     /// Per-name verdicts, ordered by name.
     pub entries: Vec<Entry>,
 }
@@ -127,7 +132,10 @@ pub async fn audit(local: &LocalRegistry, remote: &RemoteResolver) -> Result<Aud
         .map(|r| (r.name.clone(), r))
         .collect();
     let entries = compare(&chain, &served, local_height);
+    let (transitions_checked, disputed) = local.second_opinion()?;
     Ok(AuditReport {
+        transitions_checked,
+        disputed,
         network: local.network().name,
         resolver: remote.url().to_string(),
         local_height,
