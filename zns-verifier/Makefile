@@ -25,8 +25,8 @@ demo: build
 	$(BIN)/zns-verifier --network $(NET) --db $(DB) --no-sync resolve $(NAME).zec --resolver https://light.zcash.me/zns-testnet
 	@echo "== 3. An evil resolver rebinds $(NAME) to another address"
 	@../demo/start-mock.sh $(BIN) .run evil $(NAME) 8090
-	-$(BIN)/zns-verifier --network $(NET) --db $(DB) --no-sync resolve $(NAME).zec --resolver http://127.0.0.1:8090
-	-$(BIN)/zns-verifier --network $(NET) --db $(DB) --no-sync verify --resolver http://127.0.0.1:8090
+	$(BIN)/zns-verifier --network $(NET) --db $(DB) --no-sync resolve $(NAME).zec --resolver http://127.0.0.1:8090 || echo "   -> exit code $$?: refused, as expected"
+	$(BIN)/zns-verifier --network $(NET) --db $(DB) --no-sync verify --resolver http://127.0.0.1:8090 || echo "   -> exit code $$?: refused, as expected"
 	@kill `cat .run/mock.pid` 2>/dev/null; rm -f .run/mock.pid
 
 # Same steps, starting from the committed testnet snapshot instead of the mint
@@ -44,8 +44,8 @@ demo-fast: build
 	$(FAST) --no-sync resolve $(NAME).zec --resolver https://light.zcash.me/zns-testnet
 	@echo "== 3. An evil resolver rebinds $(NAME) to another address"
 	@../demo/start-mock.sh $(BIN) .run evil $(NAME) 8090
-	-$(FAST) --no-sync resolve $(NAME).zec --resolver http://127.0.0.1:8090
-	-$(FAST) --no-sync verify --resolver http://127.0.0.1:8090
+	$(FAST) --no-sync resolve $(NAME).zec --resolver http://127.0.0.1:8090 || echo "   -> exit code $$?: refused, as expected"
+	$(FAST) --no-sync verify --resolver http://127.0.0.1:8090 || echo "   -> exit code $$?: refused, as expected"
 	@kill `cat .run/mock.pid` 2>/dev/null; rm -f .run/mock.pid
 	@echo "FAST MODE trusted the snapshot up to its block N. Run 'make demo' to rebuild from the mint birthday."
 
