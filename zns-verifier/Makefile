@@ -51,7 +51,7 @@ demo-fast: build
 
 # The video's key scene: an evil name server, and the refusal. About 40 s.
 demo-video: build
-	demo/video.sh
+	../demo/evil-server.sh
 
 clean:
 	rm -rf .run

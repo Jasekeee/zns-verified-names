@@ -1,0 +1,4 @@
+[submodule "zingolib"]
+	path = zingolib
+	url = https://github.com/Jasekeee/zingolib.git
+	branch = zns-verified-names

@@ -3,7 +3,7 @@
 # fooled, zns-verifier refuses. Testnet, read-only, no keys.
 # Usage: demo/video.sh            (DEMO_PAUSE=seconds between scenes, default 3)
 set -u
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../zns-verifier"
 BIN=target/release
 PAUSE="${DEMO_PAUSE:-3}"
 NAME="${NAME:-almatymeetup}"
