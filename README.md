@@ -18,78 +18,19 @@ screen.
 |---|---|
 | **Zingo challenge** | Zcash Names in zingolib and zingo-cli: private lookups over Nym (`NetworkAccess::post`), send by name, names in payment history (reverse lookup), all checked against the chain. |
 | **Developer tool** | `zns-verifier`: a Rust crate and CLI that any wallet or interface (Zingo PC, Zingo mobile, an explorer) can put under its name lookups as a verification layer. |
-| **Proof** | A real testnet payment by name (below); every testnet (20/20) and mainnet (439/439) name verified against the chain; 0 disagreements between two independent rule checks. |
+| **Proof** | A real testnet payment by name (below); every testnet (22/22) and mainnet (439/439) name verified against the chain; 0 disagreements between two independent rule checks. |
 
-## Quick start
+Video (2:41): see the submission post. · Testnet payment by name:
+[`fe5e909d…5467`](#6-testing) · Findings: [F1](#8-findings)
 
-Needs `git`, `make` and [rustup](https://rustup.rs) (the pinned Rust 1.99
-installs itself). Testnet, read-only: no keys, no funds.
+## 1. Team
 
-```sh
-git clone --recursive https://github.com/Jasekeee/zns-verified-names
-cd zns-verified-names
-make demo-fast
-```
+Solo entry by **Jasekeee** ([GitHub](https://github.com/Jasekeee)), a
+non-developer: problem choice, design decisions, testing on testnet, the
+demo and the video script. The code was written with AI assistants (see
+section 11).
 
-`make demo-fast` builds the CLI (a few minutes the first time), then:
-1. syncs the testnet name registry from the chain and audits the public
-   name server `light.zcash.me/zns-testnet` against it;
-2. resolves `almatymeetup.zec` from the chain, cross-checked with that server;
-3. starts a local lying name server that rebinds the name, and shows the
-   refusal.
-
-It starts from a committed registry snapshot and **trusts it up to its block
-N** (ADR 0004). `make demo` does the same with nothing trusted but the chain
-(3 to 8 minutes).
-
-| Command | What it shows |
-|---|---|
-| `make demo-video` | The key scene, side by side: what a server-trusting wallet would pay, what the chain says, the refusal; then a false label in payment history. |
-| `make wallet-demo` | The same checks inside the Zingo wallet: `names sync / resolve / whois`, and `send` refusing an unregistered name, a squatted lookalike and a typo. Watch-only wallet from the registry's public key. The first wallet build takes 10 to 20 minutes. |
-| `make audit-mainnet` | Read-only audit of the mainnet name server against the mainnet chain. |
-| `make test` / `make test-wallet` | The crate's tests / the wallet's tests. |
-
-## Results
-
-**End-to-end payment by name on testnet** (Dec 19, 2026), from zingo-cli
-built from this repo:
-
-```text
-$ zingo-cli --chain testnet --server https://testnet.zec.rocks:443 --waitsync \
-    quicksend almatymeetup.zec 10000 "zns-verifier e2e: paid by name, checked on chain"
-almatymeetup.zec -> utest1ht8rwfa5jrac5j3yth40n64wlfhm45xnyxhnfgtxv2a6cz2yd3k0cpsupj83qael3zhm7avqtjcrrxkcm378p6xfd5jqav2hzs9d67sc
-  (verified on chain: claim at block 4756701, tx 97de0167b6a57471a73c8d2330143183e62cd6133d0a29d0d985ebcbb391042a;
-   registry verified to 4763140, live; resolver not consulted: resolver unreachable: no answer within 60s)
-{
-  "txids": [
-    "fe5e909d0524dc1e9cf7ced1ac444e60cd60491e13359bd0b4d30289b24a5467"
-  ],
-  "transmissions": [
-    {
-      "txid": "fe5e909d0524dc1e9cf7ced1ac444e60cd60491e13359bd0b4d30289b24a5467",
-      "over_mixnet": true,
-      "destination": "testnet.zec.rocks",
-      "rtt_ms": 44797
-    }
-  ]
-}
-```
-
-The address came from the chain registry. In this run the name server's
-list did not arrive over Nym within 60 s, so the wallet said so and paid on
-the chain's answer alone; the transaction itself was sent through the
-mixnet. Afterwards `names history` labels the paid address with
-`almatymeetup` and `almatyvoter`, both confirmed on chain.
-
-**Audits against the chain:**
-
-| Network | Names | Name server agrees | Name Note transactions judged by both checks | Disagreements |
-|---|---|---|---|---|
-| testnet, Dec 19 (to block 4,762,777) | 16 | 16/16 | 22 | 0 |
-| testnet, Dec 20 (to block 4,763,152) | 20 | 20/20 | 26 | 0 |
-| mainnet, Dec 19 (to block 3,693,583) | 439 | 439/439 | 441 | 0 |
-
-## Why chain verification
+## 2. Description
 
 Downloading a name server's whole list is a good privacy step: the server
 cannot see which name you look up. It does not make the answers true. A
@@ -128,7 +69,58 @@ lookup and asks `resolve` or `whois` before it shows a name or sends money.
 The crate takes the server's list from any transport (`snapshot_with`):
 Nym, HTTPS or a cache.
 
-## How it works
+### In the Zingo wallet
+
+The [zingolib fork](https://github.com/Jasekeee/zingolib/tree/zns-verified-names)
+(`zingolib/`, a submodule) adds a `zns` feature to zingolib and a `names`
+command to zingo-cli, in small reviewable commits on upstream `dev`
+([ZCASH_NAMES.md](zingolib/ZCASH_NAMES.md)):
+
+| Commit | What |
+|---|---|
+| `NetworkAccess::post` | POST through a fresh Nym exit with the same HTTPS-only, no-fallback rules as `get`. |
+| Names checked against the chain | `names sync / resolve / whois / history`; `send` and `quicksend` take a name and refuse on any disagreement. |
+| Lookalikes and offline cache | Warning on confusable names, refusal of a squat, cached answers (at most 24 h old) when the sync fails. |
+| Changelog | CHANGELOG entries; passes zingolib's `dupes-gate` and `complexity-gate`. |
+
+`names history` labels the addresses you have paid with their names. Each
+name comes from the chain registry and is kept only if a forward lookup
+resolves it back to that address. The server's list, downloaded once over
+Nym (your addresses are never sent), is compared: a name the server attaches
+without chain backing is shown apart as `resolver_only`, never as a label.
+
+### Lookalike names
+
+ZNS names are `[a-z0-9]{1,63}`, so Unicode homoglyphs are impossible, but
+`a1ice`, `rn`/`m` and one-keystroke typos are not. Two names are confusable
+when they share a visual skeleton (`0→o`, `1/i/j→l`, `rn→m`, ...) or, from
+four characters, are one edit apart. `resolve` warns, and an unregistered
+name gets "did you mean". The wallet refuses to send when a confusable name
+bound elsewhere was **claimed earlier**, which is what a squat looks like
+(ADR 0005). Real testnet case: `send wizsimtest9b` is refused because
+`wizsimtest9` was claimed 3,804 blocks earlier and is bound to another
+address.
+
+### Offline cache
+
+Every finished sync records its height and time. `--offline` (and the
+wallet, when the sync fails) answers from that cache with "verified to
+block N, synced X min ago", and refuses when the cache is older than 24
+hours. A cached answer is never compared with a server.
+
+## 3. Zcash integration
+
+| Zcash piece | How it is used |
+|---|---|
+| **Name Notes** (shielded notes to the ZNS registry address, memo `ZNS:<action>:<name>:<ua>:...`) | Trial-decrypted from compact blocks; each note's `rseed` must equal `name_note_rseed(fields, prev)`, which binds the note to its memo. |
+| **Unified full viewing key** of the registry | Pinned in the code; the only key this project ever uses. No spending key anywhere. |
+| **lightwalletd** (`testnet.zec.rocks`) via [seer-sync](https://crates.io/crates/seer-sync) | Compact blocks and full transactions from the mint birthday to the tip. |
+| **[zns-verify](https://docs.rs/zns-verify/0.4.0)** and the **zns-resolver** engine | Two independent judges of every claim, update and release. |
+| **zingolib / zingo-cli** | `names` command, send by name, names in history; the payment is an ordinary shielded transaction. |
+| **Nym mixnet** (zingolib `NetworkAccess`) | The name server's whole list is fetched over Nym; the testnet payment was also transmitted over Nym. |
+| **Unified addresses** | What names resolve to; compared exactly with the server's answer. |
+
+### How it works
 
 ```mermaid
 flowchart LR
@@ -162,46 +154,160 @@ flowchart LR
    An unreachable server is not a refusal, because the answer never
    depended on it.
 
-## In the Zingo wallet
+### What is private, and who sees what
 
-The [zingolib fork](https://github.com/Jasekeee/zingolib/tree/zns-verified-names)
-(`zingolib/`, a submodule) adds a `zns` feature to zingolib and a `names`
-command to zingo-cli, in small reviewable commits on upstream `dev`
-([ZCASH_NAMES.md](zingolib/ZCASH_NAMES.md)):
-
-| Commit | What |
+| Server | Sees |
 |---|---|
-| `NetworkAccess::post` | POST through a fresh Nym exit with the same HTTPS-only, no-fallback rules as `get`. |
-| Names checked against the chain | `names sync / resolve / whois / history`; `send` and `quicksend` take a name and refuse on any disagreement. |
-| Lookalikes and offline cache | Warning on confusable names, refusal of a squat, cached answers (at most 24 h old) when the sync fails. |
-| Changelog | CHANGELOG entries; passes zingolib's `dupes-gate` and `complexity-gate`. |
+| lightwalletd (testnet `testnet.zec.rocks`; mainnet `zec.rocks` and regional mirrors) | Your IP, and that you sync the block range of the ZNS registry. Not which name you look up. |
+| ZNS name server, from the wallet | A Nym exit, not your IP; a request for the *whole* list. Not the name or your addresses. |
+| ZNS name server, from the CLI with `--resolver` | Your IP; a request for the whole list. Not the name. |
+| Chain observers | Nothing new: lookups send no transaction. A payment by name is an ordinary shielded payment. |
 
-`names history` labels the addresses you have paid with their names. Each
-name comes from the chain registry and is kept only if a forward lookup
-resolves it back to that address. The server's list, downloaded once over
-Nym (your addresses are never sent), is compared: a name the server attaches
-without chain backing is shown apart as `resolver_only`, never as a label.
+### Threat model
 
-## Lookalike names
+| Attacker | Can they redirect a payment? | Why |
+|---|---|---|
+| ZNS name server operator (malicious, hacked, coerced) | **No** | Answers come from the chain; the server is only compared. |
+| Network attacker between wallet and name server | **No** | Same reason. |
+| A registrant squatting a lookalike name | **Mostly no** | Warning on every lookalike; refusal when the older lookalike is bound elsewhere. |
+| lightwalletd server | Can hide or delay blocks (stale answer, shown with its height); cannot forge Name Notes | Notes must decrypt with the registry key and bind to their memo. |
+| Holder of the registry spending key (the mint's TEE) | **Yes** | The registry *is* that key. This tool proves what the registry wrote, not that the mint was honest. |
 
-ZNS names are `[a-z0-9]{1,63}`, so Unicode homoglyphs are impossible, but
-`a1ice`, `rn`/`m` and one-keystroke typos are not. Two names are confusable
-when they share a visual skeleton (`0→o`, `1/i/j→l`, `rn→m`, ...) or, from
-four characters, are one edit apart. `resolve` warns, and an unregistered
-name gets "did you mean". The wallet refuses to send when a confusable name
-bound elsewhere was **claimed earlier**, which is what a squat looks like
-(ADR 0005). Real testnet case: `send wizsimtest9b` is refused because
-`wizsimtest9` was claimed 3,804 blocks earlier and is bound to another
-address.
+Out of scope: a compromised device and a malicious build of this tool.
 
-## Offline cache
+## 4. Installation
 
-Every finished sync records its height and time. `--offline` (and the
-wallet, when the sync fails) answers from that cache with "verified to
-block N, synced X min ago", and refuses when the cache is older than 24
-hours. A cached answer is never compared with a server.
+Needs `git`, `make`, `python3` and [rustup](https://rustup.rs). The pinned
+Rust 1.99 installs itself through `rust-toolchain.toml`. Nothing else: no
+keys, no accounts, no funds.
 
-## Findings
+```sh
+git clone --recursive https://github.com/Jasekeee/zns-verified-names
+cd zns-verified-names
+make demo-fast        # builds zns-verifier, then runs the demo
+make wallet-build     # optional: builds zingo-cli from the fork (10-20 min the first time)
+```
+
+`--recursive` fetches the zingolib fork into `zingolib/`. If you cloned
+without it: `git submodule update --init`.
+
+## 5. Running
+
+Testnet, read-only. Three commands from a fresh machine:
+
+```sh
+git clone --recursive https://github.com/Jasekeee/zns-verified-names
+cd zns-verified-names
+make demo-fast
+```
+
+`make demo-fast` builds the CLI (a few minutes the first time), then:
+1. syncs the testnet name registry from the chain and audits the public
+   name server `light.zcash.me/zns-testnet` against it;
+2. resolves `almatymeetup.zec` from the chain, cross-checked with that server;
+3. starts a local lying name server that rebinds the name, and shows the
+   refusal.
+
+It starts from a committed registry snapshot and **trusts it up to its block
+N** (ADR 0004). `make demo` does the same with nothing trusted but the chain
+(3 to 8 minutes).
+
+| Command | What it shows |
+|---|---|
+| `make demo-video` | The key scene, side by side: what a server-trusting wallet would pay, what the chain says, the refusal; then a false label in payment history. |
+| `make wallet-demo` | The same checks inside the Zingo wallet: `names sync / resolve / whois`, and `send` refusing an unregistered name, a squatted lookalike and a typo. Watch-only wallet from the registry's public key. The first wallet build takes 10 to 20 minutes. |
+| `make audit-mainnet` | Read-only audit of the mainnet name server against the mainnet chain. |
+| `make test` / `make test-wallet` | The crate's tests / the wallet's tests. |
+
+## 6. Testing
+
+```sh
+make test           # zns-verifier: 62 tests, no network needed, ~10 s after the build
+make test-wallet    # zingolib names tests + zingo-cli's 232 tests
+make demo-fast      # live testnet run
+```
+
+Expected results:
+
+| Step | Expected output |
+|---|---|
+| `make test` | `test result: ok. 62 passed; 0 failed` |
+| `make demo-fast`, step 1 | `registry key matches pinned: yes`, `two checks ... 0 disagreements`, `summary N verified, 0 alarms` (N grows as people register names: 16 on Dec 19, 22 on Dec 20) |
+| `make demo-fast`, step 2 | the address of `almatymeetup` and `verified on chain: almatymeetup claim at block 4756701 ...; resolver agrees` |
+| `make demo-fast`, step 3 | `REFUSED  the server lied about almatymeetup.zec (address). Nothing is sent.`, then the audit: `MISMATCH ["address"]` and `summary N-1 verified, 1 alarms` |
+| `make wallet-demo` | `names resolve` JSON with `"resolver": "the resolver's list (fetched over Nym) agrees"` (or "resolver not consulted" if Nym is slow); three `Error: REFUSED: ...` lines for `nobodyhere.zec`, `wizsimtest9b` and `a1matymeetup` |
+
+| Where | What | Result |
+|---|---|---|
+| `zns-verifier` | 62 tests: 41 vendored engine tests (each admission test is also a two-check differential test), scenario tests on real testnet records (honest, lying, wrong-key and unreachable server; invented and hidden names; disputed record; snapshot tampering; lookalike squat; stale cache), name and lookalike rules | pass |
+| zingolib fork | `zingolib-cli` 232 tests, `zingolib` names tests, netutils POST tests (offline + live through Nym) | pass |
+| zingolib fork | `cargo clippy`, `rustfmt`, `dupes-gate` (0 exact, 16 near = ceiling), `complexity-gate` | pass |
+| live | full syncs from the mint birthday on testnet and mainnet; a testnet payment by name | see Results |
+
+### Results from real runs
+
+**End-to-end payment by name on testnet** (Dec 19, 2026), from zingo-cli
+built from this repo:
+
+```text
+$ zingo-cli --chain testnet --server https://testnet.zec.rocks:443 --waitsync \
+    quicksend almatymeetup.zec 10000 "zns-verifier e2e: paid by name, checked on chain"
+almatymeetup.zec -> utest1ht8rwfa5jrac5j3yth40n64wlfhm45xnyxhnfgtxv2a6cz2yd3k0cpsupj83qael3zhm7avqtjcrrxkcm378p6xfd5jqav2hzs9d67sc
+  (verified on chain: claim at block 4756701, tx 97de0167b6a57471a73c8d2330143183e62cd6133d0a29d0d985ebcbb391042a;
+   registry verified to 4763140, live; resolver not consulted: resolver unreachable: no answer within 60s)
+{
+  "txids": [
+    "fe5e909d0524dc1e9cf7ced1ac444e60cd60491e13359bd0b4d30289b24a5467"
+  ],
+  "transmissions": [
+    {
+      "txid": "fe5e909d0524dc1e9cf7ced1ac444e60cd60491e13359bd0b4d30289b24a5467",
+      "over_mixnet": true,
+      "destination": "testnet.zec.rocks",
+      "rtt_ms": 44797
+    }
+  ]
+}
+```
+
+The address came from the chain registry. In this run the name server's
+list did not arrive over Nym within 60 s, so the wallet said so and paid on
+the chain's answer alone; the transaction itself was sent through the
+mixnet. Afterwards `names history` labels the paid address with
+`almatymeetup` and `almatyvoter`, both confirmed on chain.
+
+**Audits against the chain:**
+
+| Network | Names | Name server agrees | Name Note transactions judged by both checks | Disagreements |
+|---|---|---|---|---|
+| testnet, Dec 19 (to block 4,762,777) | 16 | 16/16 | 22 | 0 |
+| testnet, Dec 20 (to block 4,763,412) | 22 | 22/22 | 28 | 0 |
+| mainnet, Dec 19 (to block 3,693,583) | 439 | 439/439 | 441 | 0 |
+
+## 7. Limitations
+
+- **Trust in the registry key.** It lives in the mint's TEE (AMD SEV-SNP),
+  whose attestation outsiders cannot yet verify
+  ([zns-mint #274](https://github.com/zcashme/zns-mint/issues/274)).
+- **One lightwalletd per network.** Testnet has one public server. It can
+  withhold recent blocks; the answer then shows an older "verified to block N".
+- **The stream gets cut.** During long syncs `testnet.zec.rocks` resets the
+  stream with HTTP/2 `ENHANCE_YOUR_CALM` (the server's "too many requests"),
+  times out, or stalls with no error. The engine restarts from the last
+  committed checkpoint (each batch is one SQLite transaction), and a watchdog
+  restarts it after 45 s without progress. That costs time, not correctness.
+- **Registry sync is not over Nym.** seer-sync opens its own gRPC
+  connection. Only the name-server traffic goes over Nym.
+- **Nym is slow and sometimes fails.** A list fetch takes tens of seconds and
+  can time out. The answer then comes from the chain alone, and says so.
+- **Sync time.** Testnet from scratch: 3 min 17 s to 7 min 52 s; mainnet:
+  3 min 19 s; `make demo-fast`: about 30 s after the build.
+- **Expiry is reported, not enforced**, as in zns-resolver: the mint owns the
+  term clock.
+- **The fork depends on the crate by path.** An upstream PR would need
+  `zns-verifier` published first ([ZCASH_NAMES.md](zingolib/ZCASH_NAMES.md)).
+
+## 8. Findings
 
 ### F1. The reference name server and zns-verify disagree on one admission rule
 
@@ -225,60 +331,7 @@ hours. A cached answer is never compared with a server.
   different wallets. We do not pick a side: the record is marked disputed
   and payments to it are refused, with the reason.
 
-## Threat model
-
-| Attacker | Can they redirect a payment? | Why |
-|---|---|---|
-| ZNS name server operator (malicious, hacked, coerced) | **No** | Answers come from the chain; the server is only compared. |
-| Network attacker between wallet and name server | **No** | Same reason. |
-| A registrant squatting a lookalike name | **Mostly no** | Warning on every lookalike; refusal when the older lookalike is bound elsewhere. |
-| lightwalletd server | Can hide or delay blocks (stale answer, shown with its height); cannot forge Name Notes | Notes must decrypt with the registry key and bind to their memo. |
-| Holder of the registry spending key (the mint's TEE) | **Yes** | The registry *is* that key. This tool proves what the registry wrote, not that the mint was honest. |
-
-Out of scope: a compromised device and a malicious build of this tool.
-
-## What each server sees
-
-| Server | Sees |
-|---|---|
-| lightwalletd (testnet `testnet.zec.rocks`; mainnet `zec.rocks` and regional mirrors) | Your IP, and that you sync the block range of the ZNS registry. Not which name you look up. |
-| ZNS name server, from the wallet | A Nym exit, not your IP; a request for the *whole* list. Not the name or your addresses. |
-| ZNS name server, from the CLI with `--resolver` | Your IP; a request for the whole list. Not the name. |
-| Chain observers | Nothing new: lookups send no transaction. A payment by name is an ordinary shielded payment. |
-
-## Limitations
-
-- **Trust in the registry key.** It lives in the mint's TEE (AMD SEV-SNP),
-  whose attestation outsiders cannot yet verify
-  ([zns-mint #274](https://github.com/zcashme/zns-mint/issues/274)).
-- **One lightwalletd per network.** Testnet has one public server. It can
-  withhold recent blocks; the answer then shows an older "verified to block N".
-- **The stream gets cut.** During long syncs `testnet.zec.rocks` resets the
-  stream with HTTP/2 `ENHANCE_YOUR_CALM` (the server's "too many requests"),
-  times out, or stalls with no error. The engine restarts from the last
-  committed checkpoint (each batch is one SQLite transaction), and a watchdog
-  restarts it after 45 s without progress. That costs time, not correctness.
-- **Registry sync is not over Nym.** seer-sync opens its own gRPC
-  connection. Only the name-server traffic goes over Nym.
-- **Nym is slow and sometimes fails.** A list fetch takes tens of seconds and
-  can time out. The answer then comes from the chain alone, and says so.
-- **Sync time.** Testnet from scratch: 3 min 17 s to 7 min 52 s; mainnet:
-  3 min 19 s; `make demo-fast`: about 30 s after the build.
-- **Expiry is reported, not enforced**, as in zns-resolver: the mint owns the
-  term clock.
-- **The fork depends on the crate by path.** An upstream PR would need
-  `zns-verifier` published first ([ZCASH_NAMES.md](zingolib/ZCASH_NAMES.md)).
-
-## Tests and quality gates
-
-| Where | What | Result |
-|---|---|---|
-| `zns-verifier` | 62 tests: 41 vendored engine tests (each admission test is also a two-check differential test), scenario tests on real testnet records (honest, lying, wrong-key and unreachable server; invented and hidden names; disputed record; snapshot tampering; lookalike squat; stale cache), name and lookalike rules | pass |
-| zingolib fork | `zingolib-cli` 232 tests, `zingolib` names tests, netutils POST tests (offline + live through Nym) | pass |
-| zingolib fork | `cargo clippy`, `rustfmt`, `dupes-gate` (0 exact, 16 near = ceiling), `complexity-gate` | pass |
-| live | full syncs from the mint birthday on testnet and mainnet; a testnet payment by name | see Results |
-
-## Repository layout
+## 9. Repository layout and decisions
 
 ```text
 zns-verifier/   the crate and CLI (library, vendored engine, mock name server, snapshot)
@@ -293,7 +346,7 @@ Decisions: [0001 chain is the source of truth](docs/adr/0001-chain-is-the-source
 [0004 fast mode](docs/adr/0004-fast-mode-trusts-a-snapshot.md) ·
 [0005 lookalikes](docs/adr/0005-lookalike-names.md)
 
-## Licenses and credits
+## 10. Licenses and credits
 
 - This repository: MIT OR Apache-2.0 ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)).
 - The zingolib fork keeps zingolib's MIT license.
@@ -304,9 +357,23 @@ Decisions: [0001 chain is the source of truth](docs/adr/0001-chain-is-the-source
   changed.
 - Dependencies: seer-sync and zns-verify (MIT), by the ZNS authors.
 
-## AI disclosure
+## 11. AI disclosure
 
-Built for Zcash Build Weekend (Dec 2026) by a non-developer with AI
-assistants: Claude Code (Anthropic) wrote most of the code, the docs and the
-video; Codex (OpenAI) reviewed the design. Every number in this README came from
-running the code with the commands above.
+Built for Zcash Build Weekend (Dec 2026).
+
+- **The author** chose the problem, made the design calls (chain as the
+  source of truth, refusal on any disagreement, no keys in demos, a fast
+  mode that says what it trusts), ran every testnet step including the
+  payment, and reviewed the outputs, README and video.
+- **Claude Code (Anthropic, Claude Opus 5.5)** wrote most of the code: the
+  `zns-verifier` crate, the zingolib commits, the demo scripts, the ADRs,
+  this README, and the video (rendered from real terminal outputs, with a
+  synthetic voice and music).
+- **Codex (OpenAI)** reviewed the design and caught several facts (where
+  the pinned constants live, how the resolver binds notes).
+- **Vendored code:** the admission engine from zns-resolver, listed file by
+  file in [VENDORED.md](zns-verifier/VENDORED.md), under its MIT OR
+  Apache-2.0 license.
+
+Every number in this README came from running the code with the commands
+above.
