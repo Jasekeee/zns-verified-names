@@ -31,9 +31,18 @@ divergent interpretation of the protocol.
 2. `apply_batch` takes the expected network type as an argument, for the same
    reason. The vendored tests pass the test network.
 3. Unused read APIs (event log, paging) are kept and their dead-code warnings
-   silenced; they are planned for history features.
+   silenced.
+4. **Second opinion.** At every admission decision the engine also builds a
+   `zns_verify::Transition` from the same facts (revealed nullifiers, live
+   names, live anchors via `Lineage::live_nullifiers()`, which we added to
+   `anchor_lineage.rs`) and records both verdicts in a `transition_checks`
+   table. A rewind deletes the rows above the kept height.
+5. **Differential tests.** A `test_divergence` helper makes every vendored
+   admission test fail if the two verdicts ever differ, except where a test
+   declares the divergence (`an_update_that_also_spends_an_anchor_is_admitted`,
+   README Findings F1).
 
-All 41 vendored unit tests pass; only change 2 touched them (one call site).
+All 41 vendored unit tests pass.
 
 ### How a Name Note is checked (inherited from zns-resolver)
 
@@ -47,15 +56,16 @@ All 41 vendored unit tests pass; only change 2 touched them (one call site).
   anchor, spend no live name, and create a successor anchor; every other action
   must spend that name's live tip and no other live name.
 
-These gates are the same rules `zns_verify::authorized_transition` states. The
-engine implements them inline over its own anchor lineage; it does not call
-that function. We have not yet added a test that runs both side by side
-(open item).
+These gates are close to the rules `zns_verify::authorized_transition`
+states, but the engine implements them inline over its own anchor lineage
+and does not call that function. Change 4 runs both on every transaction;
+they differ in one case (an update that also spends a live anchor), which
+the README describes as Finding F1.
 
 ## Ours
 
-`src/{lib,name,networks,local,remote,audit,resolve,mock,scenario_tests,main}.rs`,
-`src/bin/mock_resolver.rs`, `Makefile`.
+`src/{lib,name,networks,local,remote,audit,resolve,similar,mock,scenario_tests,main}.rs`,
+`src/bin/mock_resolver.rs`, `Makefile`, `snapshots/`.
 
 - `networks.rs`: registry UFVKs, treasury addresses and mint birthdays copied
   from zns-resolver `src/main.rs` lines 36–63 at the commit above. They are
@@ -65,3 +75,6 @@ that function. We have not yet added a test that runs both side by side
   the stream), and lookups by name and by address.
 - `audit.rs`, `resolve.rs`: compare a resolver with the chain; refuse on doubt.
 - `mock.rs`, `bin/mock_resolver.rs`: honest / evil / wrong-key / down resolver.
+- `similar.rs`: lookalike names (visual skeleton, one edit).
+- `local.rs` also: fast mode from a hash-checked snapshot that must link to
+  the chain, a stall watchdog, and the offline cache's height and time.
