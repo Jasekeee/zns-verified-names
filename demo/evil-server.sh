@@ -25,9 +25,8 @@ scene "2. Today the public name server tells the truth: $NAME.zec"
 $BIN/zns-verifier --db "$DB" --no-sync resolve "$NAME.zec" --resolver "$PUBLIC" 2>&1
 
 scene "3. Now the name server is compromised: it rebinds $NAME.zec to another address"
-$BIN/mock-resolver --mode evil --target "$NAME" --port 8090 2>/dev/null & MOCK=$!
-trap 'kill $MOCK 2>/dev/null' EXIT
-sleep 4
+trap 'kill "$(cat .run/mock.pid 2>/dev/null)" 2>/dev/null' EXIT
+../demo/start-mock.sh "$BIN" .run evil "$NAME" 8090 || exit 1
 
 scene "4. Paying $NAME.zec"
 $BIN/zns-verifier --db "$DB" --no-sync resolve "$NAME.zec" --resolver "$EVIL" 2>&1

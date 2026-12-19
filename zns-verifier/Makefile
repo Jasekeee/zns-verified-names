@@ -24,7 +24,7 @@ demo: build
 	@echo "== 2. Resolve $(NAME) from the chain, cross-checked with the public resolver"
 	$(BIN)/zns-verifier --network $(NET) --db $(DB) --no-sync resolve $(NAME).zec --resolver https://light.zcash.me/zns-testnet
 	@echo "== 3. An evil resolver rebinds $(NAME) to another address"
-	@$(BIN)/mock-resolver --mode evil --target $(NAME) --port 8090 & echo $$! > .run/mock.pid; sleep 4
+	@../demo/start-mock.sh $(BIN) .run evil $(NAME) 8090
 	-$(BIN)/zns-verifier --network $(NET) --db $(DB) --no-sync resolve $(NAME).zec --resolver http://127.0.0.1:8090
 	-$(BIN)/zns-verifier --network $(NET) --db $(DB) --no-sync verify --resolver http://127.0.0.1:8090
 	@kill `cat .run/mock.pid` 2>/dev/null; rm -f .run/mock.pid
@@ -43,7 +43,7 @@ demo-fast: build
 	@echo "== 2. Resolve $(NAME) from the chain, cross-checked with the public resolver"
 	$(FAST) --no-sync resolve $(NAME).zec --resolver https://light.zcash.me/zns-testnet
 	@echo "== 3. An evil resolver rebinds $(NAME) to another address"
-	@$(BIN)/mock-resolver --mode evil --target $(NAME) --port 8090 & echo $$! > .run/mock.pid; sleep 4
+	@../demo/start-mock.sh $(BIN) .run evil $(NAME) 8090
 	-$(FAST) --no-sync resolve $(NAME).zec --resolver http://127.0.0.1:8090
 	-$(FAST) --no-sync verify --resolver http://127.0.0.1:8090
 	@kill `cat .run/mock.pid` 2>/dev/null; rm -f .run/mock.pid
