@@ -28,6 +28,14 @@ struct Cli {
     /// Do not sync to the chain tip first; use the stored verified height.
     #[arg(long, global = true)]
     no_sync: bool,
+    /// Fast mode: start from this registry snapshot instead of the mint
+    /// birthday. It is trusted up to its own height; everything after is
+    /// verified from the chain. Requires --snapshot-sha256.
+    #[arg(long, global = true, requires = "snapshot_sha256")]
+    snapshot: Option<String>,
+    /// Expected sha256 of the --snapshot file.
+    #[arg(long, global = true)]
+    snapshot_sha256: Option<String>,
     /// Upper bound for a sync, in seconds.
     #[arg(long, default_value_t = 900, global = true)]
     sync_timeout: u64,
@@ -88,7 +96,21 @@ async fn main() -> ExitCode {
 async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let net: ZnsNetwork = by_name(&cli.network).ok_or("network must be testnet or mainnet")?;
     let db = cli.db.clone().unwrap_or_else(|| format!("zns-{}.sqlite", net.name));
-    let local = LocalRegistry::open(net, &db)?;
+    let local = match (&cli.snapshot, &cli.snapshot_sha256) {
+        (Some(snapshot), Some(sha)) => {
+            let (local, floor) = LocalRegistry::open_from_snapshot(net, snapshot, sha, &db)?;
+            eprintln!(
+                "FAST MODE: trusting snapshot {snapshot} (sha256 {}…) up to block {floor}.\n\
+                 Blocks after {floor} are verified from the chain; block {} must link to the snapshot's block {floor}.\n\
+                 Run without --snapshot (make demo) to rebuild everything from the mint birthday {}.",
+                &sha[..16.min(sha.len())],
+                floor + 1,
+                net.mint_birthday
+            );
+            local
+        }
+        _ => LocalRegistry::open(net, &db)?,
+    };
 
     if !cli.no_sync || matches!(cli.cmd, Cmd::Sync) {
         let before = local.synced_height()?;

@@ -7,3 +7,4 @@ vendor/
 *.db
 .DS_Store
 .run/
+!zns-verifier/snapshots/*.sqlite

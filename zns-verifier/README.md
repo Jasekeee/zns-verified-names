@@ -15,8 +15,16 @@ cross-check, and any disagreement is a refusal.
 ## Quick start
 
 ```sh
-make demo          # testnet, no keys, no funds; about 8 minutes from scratch (see "Sync time")
+make demo          # testnet, no keys, no funds; full rebuild from the mint birthday, about 8 minutes
+make demo-fast     # same steps in about 30 seconds; TRUSTS a committed snapshot up to its block N
 ```
+
+`make demo-fast` starts from `snapshots/zns-testnet.sqlite`, a registry this
+tool built with a full sync (block 4,762,777). It checks the file's sha256,
+then syncs from block N+1. The first new block must link to the snapshot's
+block hash, or the run refuses. Everything up to N is our claim, not the
+chain's: `make demo` rebuilds it from scratch. See
+[snapshots/README.md](snapshots/README.md).
 
 The demo does three things:
 1. It rebuilds the testnet registry from block 4,619,162 (the mint birthday)
@@ -140,7 +148,8 @@ lookalike names (planned: `a1ice` vs `alice` warning).
 - **Sync is not over Nym.** seer-sync opens its own gRPC connection; routing
   it through a mixnet is future work.
 - **Sync time.** A from-scratch testnet sync took 7 min 52 s (Dec 19, 2026,
-  including two stream resets). Mainnet: 3 min 19 s.
+  including two stream resets). Mainnet: 3 min 19 s. `make demo-fast` took
+  27 s, but it trusts the snapshot up to its block.
 - **Expiry is not enforced.** As in zns-resolver, the mint owns the term clock.
   We report `expires_at`, but we do not judge it.
 

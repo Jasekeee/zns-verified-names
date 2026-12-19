@@ -35,6 +35,23 @@ pub enum LocalError {
     /// The sync engine stopped with an error.
     #[error("sync engine: {0}")]
     Sync(String),
+    /// Fast mode: the snapshot's last block does not link to the chain the
+    /// server serves (the chain asked to rewind below the snapshot height).
+    #[error("snapshot at block {0} does not connect to the chain; refusing (run a full sync)")]
+    SnapshotDoesNotConnect(u32),
+    /// The snapshot file is not the one the manifest names.
+    #[error("snapshot {path}: sha256 {found} differs from the manifest's {expected}")]
+    SnapshotHash {
+        /// File.
+        path: String,
+        /// Digest found.
+        found: String,
+        /// Digest expected.
+        expected: String,
+    },
+    /// I/O while installing a snapshot.
+    #[error("snapshot: {0}")]
+    SnapshotIo(String),
     /// The sync did not reach the tip in time.
     #[error("sync timed out at height {reached} (tip {tip})")]
     Timeout {
@@ -107,6 +124,8 @@ pub struct SyncOutcome {
 pub struct LocalRegistry {
     net: ZnsNetwork,
     db: Db,
+    /// Fast mode: the snapshot height a rewind may never go below.
+    trusted_floor: Option<u32>,
 }
 
 impl LocalRegistry {
@@ -117,7 +136,36 @@ impl LocalRegistry {
     pub fn open(net: ZnsNetwork, path: impl AsRef<Path>) -> Result<Self, LocalError> {
         let path = path.as_ref().to_string_lossy().into_owned();
         let db = Db::open(net.network, net.registry_ufvk, net.mint_birthday, &path)?;
-        Ok(Self { net, db })
+        Ok(Self { net, db, trusted_floor: None })
+    }
+
+    /// Fast mode. Copies `snapshot` to `path` (replacing it) after checking
+    /// its sha256 against `expected_sha256`, and opens it. The registry is
+    /// trusted up to the snapshot's checkpoint height N; the sync from N on
+    /// refuses if block N+1 does not link to the snapshot's block N.
+    pub fn open_from_snapshot(
+        net: ZnsNetwork,
+        snapshot: impl AsRef<Path>,
+        expected_sha256: &str,
+        path: impl AsRef<Path>,
+    ) -> Result<(Self, u32), LocalError> {
+        use sha2::{Digest, Sha256};
+        let bytes = std::fs::read(snapshot.as_ref()).map_err(|e| LocalError::SnapshotIo(e.to_string()))?;
+        let found = hex::encode(Sha256::digest(&bytes));
+        if !found.eq_ignore_ascii_case(expected_sha256.trim()) {
+            return Err(LocalError::SnapshotHash {
+                path: snapshot.as_ref().display().to_string(),
+                found,
+                expected: expected_sha256.trim().to_string(),
+            });
+        }
+        std::fs::write(path.as_ref(), &bytes).map_err(|e| LocalError::SnapshotIo(e.to_string()))?;
+        let mut reg = Self::open(net, path)?;
+        let floor = reg
+            .synced_height()?
+            .ok_or_else(|| LocalError::SnapshotIo("snapshot has no checkpoint".into()))?;
+        reg.trusted_floor = Some(floor);
+        Ok((reg, floor))
     }
 
     /// The deployment this registry belongs to.
@@ -150,7 +198,13 @@ impl LocalRegistry {
         }
 
         let network: Network = self.net.network;
-        let account = RegistryAccount { db: self.db.clone(), network };
+        let refused = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let account = RegistryAccount {
+            db: self.db.clone(),
+            network,
+            floor: self.trusted_floor,
+            refused: refused.clone(),
+        };
         let deadline = tokio::time::Instant::now() + max_wait;
         let mut last_error = String::new();
         // `run` polls forever once caught up and returns only on error (for
@@ -162,6 +216,9 @@ impl LocalRegistry {
             loop {
                 tokio::select! {
                     result = &mut engine => {
+                        if let Some(floor) = self.trusted_floor.filter(|_| refused.load(std::sync::atomic::Ordering::SeqCst)) {
+                            return Err(LocalError::SnapshotDoesNotConnect(floor));
+                        }
                         last_error = match result {
                             Ok(()) => "engine stopped before the tip".to_string(),
                             Err(e) => e.to_string(),
@@ -245,6 +302,8 @@ impl LocalRegistry {
 struct RegistryAccount {
     db: Db,
     network: Network,
+    floor: Option<u32>,
+    refused: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 type DynErr = Box<dyn StdError + Send + Sync>;
@@ -266,6 +325,13 @@ impl Account for RegistryAccount {
     }
 
     fn rewind(&self, to: Cursor) -> Result<(), DynErr> {
+        // Fast mode: seer-sync rewinds when block N+1 does not link to the
+        // stored block N. Below the snapshot height that means the snapshot
+        // is not on this chain; refuse instead of silently re-deriving.
+        if let Some(floor) = self.floor.filter(|f| u32::from(to.height) < *f) {
+            self.refused.store(true, std::sync::atomic::Ordering::SeqCst);
+            return Err(format!("snapshot at block {floor} does not connect to the chain").into());
+        }
         let conn = self.db.lock();
         core::rewind(&conn, to)?;
         Ok(())

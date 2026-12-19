@@ -252,3 +252,20 @@ async fn snapshot_with_any_transport_and_a_bounded_page_count() {
     let endless = snapshot_with("mem://resolver", answer(true)).await;
     assert!(matches!(endless, Err(RemoteError::Malformed(_))));
 }
+
+#[test]
+fn a_snapshot_with_the_wrong_sha256_is_refused_before_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let snap = dir.path().join("snap.sqlite");
+    drop(LocalRegistry::with_records_for_test(TESTNET, &snap, &fixture(), HEIGHT));
+    let target = dir.path().join("run.sqlite");
+    let err = LocalRegistry::open_from_snapshot(TESTNET, &snap, &"0".repeat(64), &target).err();
+    assert!(matches!(err, Some(crate::local::LocalError::SnapshotHash { .. })));
+    assert!(!target.exists(), "nothing installed");
+
+    use sha2::{Digest, Sha256};
+    let sha = hex::encode(Sha256::digest(std::fs::read(&snap).unwrap()));
+    let (reg, floor) = LocalRegistry::open_from_snapshot(TESTNET, &snap, &sha, &target).unwrap();
+    assert_eq!(floor, HEIGHT);
+    assert_eq!(reg.all().unwrap().len(), fixture().len());
+}

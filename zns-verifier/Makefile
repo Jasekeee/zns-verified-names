@@ -4,7 +4,7 @@ DB  ?= .run/zns-$(NET).sqlite
 BIN := target/release
 NAME ?= almatymeetup
 
-.PHONY: build test demo verify clean
+.PHONY: build test demo demo-fast verify clean
 build:
 	cargo build --release
 
@@ -28,6 +28,26 @@ demo: build
 	-$(BIN)/zns-verifier --network $(NET) --db $(DB) --no-sync resolve $(NAME).zec --resolver http://127.0.0.1:8090
 	-$(BIN)/zns-verifier --network $(NET) --db $(DB) --no-sync verify --resolver http://127.0.0.1:8090
 	@kill `cat .run/mock.pid` 2>/dev/null; rm -f .run/mock.pid
+
+# Same steps, starting from the committed testnet snapshot instead of the mint
+# birthday. FAST MODE TRUSTS THE SNAPSHOT UP TO ITS BLOCK N (see
+# snapshots/README.md); blocks after N are verified from the chain.
+SNAP     := snapshots/zns-testnet.sqlite
+SNAP_SHA := $(shell cat snapshots/zns-testnet.sha256)
+FAST_DB  := .run/fast-testnet.sqlite
+FAST     := $(BIN)/zns-verifier --network testnet --db $(FAST_DB)
+demo-fast: build
+	@mkdir -p .run
+	@echo "== 1. FAST MODE: start from the snapshot (trusted up to its block N), verify from N+1 to the tip, audit the public resolver"
+	$(FAST) --snapshot $(SNAP) --snapshot-sha256 $(SNAP_SHA) verify
+	@echo "== 2. Resolve $(NAME) from the chain, cross-checked with the public resolver"
+	$(FAST) --no-sync resolve $(NAME).zec --resolver https://light.zcash.me/zns-testnet
+	@echo "== 3. An evil resolver rebinds $(NAME) to another address"
+	@$(BIN)/mock-resolver --mode evil --target $(NAME) --port 8090 & echo $$! > .run/mock.pid; sleep 4
+	-$(FAST) --no-sync resolve $(NAME).zec --resolver http://127.0.0.1:8090
+	-$(FAST) --no-sync verify --resolver http://127.0.0.1:8090
+	@kill `cat .run/mock.pid` 2>/dev/null; rm -f .run/mock.pid
+	@echo "FAST MODE trusted the snapshot up to its block N. Run 'make demo' to rebuild from the mint birthday."
 
 clean:
 	rm -rf .run
