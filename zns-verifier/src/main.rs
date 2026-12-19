@@ -106,7 +106,8 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Cmd::Sync => Ok(ExitCode::SUCCESS),
         Cmd::Verify { resolver, json } => {
             let url = resolver.unwrap_or_else(|| net.default_resolvers[0].to_string());
-            let report = audit(&local, &RemoteResolver::new(url, timeout)).await?;
+            let snapshot = RemoteResolver::new(url, timeout).snapshot().await?;
+            let report = audit(&local, &snapshot)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -153,8 +154,17 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             Ok(if report.is_clean() { ExitCode::SUCCESS } else { ExitCode::from(1) })
         }
         Cmd::Resolve { name, resolver, json } => {
-            let remote = resolver.map(|u| RemoteResolver::new(u, timeout));
-            match resolve(&local, &name, remote.as_ref()).await {
+            let snapshot = match resolver {
+                None => None,
+                Some(url) => match RemoteResolver::new(url, timeout).snapshot().await {
+                    Ok(snap) => Some(snap),
+                    Err(e) => {
+                        eprintln!("note: resolver not consulted ({e}); answering from the chain alone");
+                        None
+                    }
+                },
+            };
+            match resolve(&local, &name, snapshot.as_ref()) {
                 Ok(r) => {
                     if json {
                         println!("{}", serde_json::to_string_pretty(&r)?);

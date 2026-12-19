@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use crate::local::{LocalError, LocalRegistry, Record};
-use crate::remote::{RemoteError, RemoteResolver};
+use crate::remote::RemoteSnapshot;
 
 /// The verdict for one name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -112,32 +112,25 @@ pub enum AuditError {
     /// Local registry failure.
     #[error(transparent)]
     Local(#[from] LocalError),
-    /// Resolver failure.
-    #[error(transparent)]
-    Remote(#[from] RemoteError),
 }
 
-/// Compares every record the resolver serves with the local registry.
-pub async fn audit(local: &LocalRegistry, remote: &RemoteResolver) -> Result<AuditReport, AuditError> {
+/// Compares every record a resolver served with the local registry.
+pub fn audit(local: &LocalRegistry, remote: &RemoteSnapshot) -> Result<AuditReport, AuditError> {
     let local_height = local.synced_height()?.ok_or(AuditError::NotSynced)?;
-    let status = remote.status().await?;
+    let status = &remote.status;
     let pinned = local.network().registry_ufvk;
     let key_ok = status.viewing_key.as_deref() == Some(pinned);
     let chain: BTreeMap<String, Record> =
         local.all()?.into_iter().map(|r| (r.name.clone(), r)).collect();
-    let served: BTreeMap<String, Record> = remote
-        .all_names()
-        .await?
-        .into_iter()
-        .map(|r| (r.name.clone(), r))
-        .collect();
+    let served: BTreeMap<String, Record> =
+        remote.records.iter().map(|r| (r.name.clone(), r.clone())).collect();
     let entries = compare(&chain, &served, local_height);
     let (transitions_checked, disputed) = local.second_opinion()?;
     Ok(AuditReport {
         transitions_checked,
         disputed,
         network: local.network().name,
-        resolver: remote.url().to_string(),
+        resolver: remote.url.clone(),
         local_height,
         resolver_height: status.synced_height,
         viewing_key_matches_pinned: key_ok,

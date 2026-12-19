@@ -1,9 +1,12 @@
-//! Minimal JSON-RPC client for a ZNS resolver (the zcashname-sdk wire format).
+//! A ZNS resolver's answers, as data to compare with the chain.
 //!
-//! Used only to *compare* a resolver against the local registry. Nothing it
-//! returns is ever used as an answer without that comparison.
+//! The JSON-RPC wire format (zcashname-sdk) is encoded and decoded here, but
+//! the transport is the caller's: [`snapshot_with`] takes any async "POST
+//! these bytes, give me the body" function. The CLI passes an HTTPS client
+//! ([`RemoteResolver`], feature `http-client`); a wallet passes its Nym-routed
+//! POST. Nothing a resolver returns is used as an answer without comparison.
 
-use std::time::Duration;
+use std::future::Future;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -12,7 +15,10 @@ use thiserror::Error;
 use crate::local::Record;
 
 /// Page size for the full name list (the resolver caps pages at 500).
-const PAGE: usize = 500;
+pub const PAGE: usize = 500;
+
+/// Upper bound on pages fetched, so a hostile resolver cannot loop us.
+const MAX_PAGES: usize = 200;
 
 /// Errors talking to a resolver.
 #[derive(Debug, Error)]
@@ -39,6 +45,20 @@ pub struct RemoteStatus {
     pub viewing_key: Option<String>,
 }
 
+/// Everything one resolver serves, fetched in one go.
+///
+/// Downloading the whole list means the resolver never learns which name the
+/// user is looking up.
+#[derive(Debug, Clone)]
+pub struct RemoteSnapshot {
+    /// Endpoint it came from.
+    pub url: String,
+    /// Its `status`.
+    pub status: RemoteStatus,
+    /// Its full name list.
+    pub records: Vec<Record>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 struct WireRecord {
     name: String,
@@ -62,16 +82,70 @@ impl From<WireRecord> for Record {
     }
 }
 
-/// A resolver endpoint.
+/// JSON-RPC request body for `method`.
+pub fn request_body(method: &str, params: Option<Value>) -> Vec<u8> {
+    let mut body = json!({"jsonrpc": "2.0", "id": 1, "method": method});
+    if let Some(p) = params {
+        body["params"] = p;
+    }
+    body.to_string().into_bytes()
+}
+
+fn result_of(bytes: &[u8]) -> Result<Value, RemoteError> {
+    let v: Value =
+        serde_json::from_slice(bytes).map_err(|e| RemoteError::Malformed(e.to_string()))?;
+    if let Some(err) = v.get("error") {
+        return Err(RemoteError::Rpc(err.to_string()));
+    }
+    v.get("result")
+        .cloned()
+        .ok_or_else(|| RemoteError::Malformed("no result field".into()))
+}
+
+/// Decodes a `status` response body.
+pub fn parse_status(bytes: &[u8]) -> Result<RemoteStatus, RemoteError> {
+    serde_json::from_value(result_of(bytes)?).map_err(|e| RemoteError::Malformed(e.to_string()))
+}
+
+/// Decodes one `resolve ["", limit, offset]` page.
+pub fn parse_page(bytes: &[u8]) -> Result<Vec<Record>, RemoteError> {
+    let page: Vec<WireRecord> = serde_json::from_value(result_of(bytes)?)
+        .map_err(|e| RemoteError::Malformed(e.to_string()))?;
+    Ok(page.into_iter().map(Record::from).collect())
+}
+
+/// Fetches `status` and the full list from `url` through `post`.
+pub async fn snapshot_with<F, Fut>(url: &str, post: F) -> Result<RemoteSnapshot, RemoteError>
+where
+    F: Fn(Vec<u8>) -> Fut,
+    Fut: Future<Output = Result<Vec<u8>, RemoteError>>,
+{
+    let status = parse_status(&post(request_body("status", None)).await?)?;
+    let mut records = Vec::new();
+    for page_no in 0..MAX_PAGES {
+        let params = json!(["", PAGE, page_no * PAGE]);
+        let page = parse_page(&post(request_body("resolve", Some(params))).await?)?;
+        let last = page.len() < PAGE;
+        records.extend(page);
+        if last {
+            return Ok(RemoteSnapshot { url: url.to_string(), status, records });
+        }
+    }
+    Err(RemoteError::Malformed(format!("more than {MAX_PAGES} pages")))
+}
+
+/// Plain-HTTPS resolver client for the CLI and tests.
+#[cfg(feature = "http-client")]
 #[derive(Debug, Clone)]
 pub struct RemoteResolver {
     url: String,
     http: reqwest::Client,
 }
 
+#[cfg(feature = "http-client")]
 impl RemoteResolver {
     /// A client for `url` with a per-request timeout.
-    pub fn new(url: impl Into<String>, timeout: Duration) -> Self {
+    pub fn new(url: impl Into<String>, timeout: std::time::Duration) -> Self {
         let http = reqwest::Client::builder()
             .timeout(timeout)
             .user_agent("zns-verifier/0.1")
@@ -85,53 +159,36 @@ impl RemoteResolver {
         &self.url
     }
 
-    async fn call(&self, method: &str, params: Option<Value>) -> Result<Value, RemoteError> {
-        let mut body = json!({"jsonrpc": "2.0", "id": 1, "method": method});
-        if let Some(p) = params {
-            body["params"] = p;
-        }
+    async fn post(&self, body: Vec<u8>) -> Result<Vec<u8>, RemoteError> {
         let resp = self
             .http
             .post(&self.url)
-            .json(&body)
+            .header("content-type", "application/json")
+            .body(body)
             .send()
             .await
             .map_err(|e| RemoteError::Unreachable(e.to_string()))?;
         if resp.status().is_server_error() {
             return Err(RemoteError::Unreachable(format!("HTTP {}", resp.status())));
         }
-        let v: Value = resp
-            .json()
+        resp.bytes()
             .await
-            .map_err(|e| RemoteError::Malformed(e.to_string()))?;
-        if let Some(err) = v.get("error") {
-            return Err(RemoteError::Rpc(err.to_string()));
-        }
-        v.get("result")
-            .cloned()
-            .ok_or_else(|| RemoteError::Malformed("no result field".into()))
+            .map(|b| b.to_vec())
+            .map_err(|e| RemoteError::Unreachable(e.to_string()))
     }
 
-    /// `status`.
+    /// `status` only.
     pub async fn status(&self) -> Result<RemoteStatus, RemoteError> {
-        let v = self.call("status", None).await?;
-        serde_json::from_value(v).map_err(|e| RemoteError::Malformed(e.to_string()))
+        parse_status(&self.post(request_body("status", None)).await?)
     }
 
-    /// Every registration the resolver serves (`resolve ["", limit, offset]`).
+    /// Every registration the resolver serves.
     pub async fn all_names(&self) -> Result<Vec<Record>, RemoteError> {
-        let mut out = Vec::new();
-        let mut offset = 0usize;
-        loop {
-            let v = self.call("resolve", Some(json!(["", PAGE, offset]))).await?;
-            let page: Vec<WireRecord> =
-                serde_json::from_value(v).map_err(|e| RemoteError::Malformed(e.to_string()))?;
-            let n = page.len();
-            out.extend(page.into_iter().map(Record::from));
-            if n < PAGE {
-                return Ok(out);
-            }
-            offset += PAGE;
-        }
+        Ok(self.snapshot().await?.records)
+    }
+
+    /// `status` and the full list.
+    pub async fn snapshot(&self) -> Result<RemoteSnapshot, RemoteError> {
+        snapshot_with(&self.url, |body| self.post(body)).await
     }
 }

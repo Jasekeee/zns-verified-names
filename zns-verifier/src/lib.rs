@@ -16,6 +16,7 @@
 
 pub mod audit;
 pub mod local;
+#[cfg(feature = "http-client")]
 pub mod mock;
 pub mod name;
 pub mod networks;
@@ -27,13 +28,15 @@ pub mod resolve;
 #[allow(dead_code)]
 mod registry;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "http-client"))]
 mod scenario_tests;
 
 pub use audit::{audit, AuditReport, EntryStatus};
 pub use local::{LocalRegistry, Record, SyncOutcome};
 pub use networks::{ZnsNetwork, MAINNET, TESTNET};
+#[cfg(feature = "http-client")]
 pub use remote::RemoteResolver;
+pub use remote::{snapshot_with, RemoteSnapshot};
 pub use resolve::{resolve, Resolution, ResolveError};
 
 /// Network used by the vendored registry's own unit tests.
