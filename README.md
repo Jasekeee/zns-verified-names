@@ -12,7 +12,7 @@ public viewing key, answers from that, and compares the server's list only
 as a second opinion. Any disagreement is a refusal, with the reason on
 screen.
 
-![A lying name server, the chain's answer, and the refusal](docs/media/refusal.gif)
+![A lying name server, the chain's answer, and the refusal](docs/refusal.gif)
 
 | | |
 |---|---|
@@ -31,6 +31,14 @@ demo and the video script. The code was written with AI assistants (see
 section 11).
 
 ## 2. Description
+
+**Problem.** Zcash Names (ZNS) let you pay `alice.zec` instead of a long
+unified address. Today a wallet learns the address from a name server, and
+the server is trusted completely.
+
+**Solution.** Treat the server as a witness, not a judge. The wallet keeps
+its own copy of the registry, rebuilt from Name Notes on the chain, and
+refuses whenever the server's story differs.
 
 Downloading a name server's whole list is a good privacy step: the server
 cannot see which name you look up. It does not make the answers true. A
