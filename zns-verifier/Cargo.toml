@@ -48,3 +48,5 @@ default = ["cli"]
 http-client = ["dep:reqwest"]
 # The zns-verifier and mock-resolver binaries.
 cli = ["http-client", "dep:clap", "dep:tracing-subscriber"]
+# LocalRegistry::with_records_for_test, for downstream tests.
+test-fixtures = []

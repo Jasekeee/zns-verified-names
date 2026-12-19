@@ -283,11 +283,11 @@ impl Account for RegistryAccount {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-fixtures"))]
 impl LocalRegistry {
     /// Test helper: a registry whose `names` table holds exactly `records`,
     /// marked synced to `height`. Bypasses the chain; for audit/resolve tests.
-    pub(crate) fn with_records_for_test(
+    pub fn with_records_for_test(
         net: ZnsNetwork,
         path: &Path,
         records: &[Record],
@@ -342,7 +342,7 @@ impl LocalRegistry {
 }
 
 /// A 512-byte memo carrying the Name Note text, as the registry stores it.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-fixtures"))]
 fn test_memo(r: &Record) -> Vec<u8> {
     let text = format!(
         "ZNS:{}:{}:{}:{}:{}",
