@@ -18,7 +18,7 @@ screen.
 |---|---|
 | **Zingo challenge** | Zcash Names in zingolib and zingo-cli: private lookups over Nym (`NetworkAccess::post`), send by name, names in payment history (reverse lookup), all checked against the chain. |
 | **Developer tool** | `zns-verifier`: a Rust crate and CLI that any wallet or interface (Zingo PC, Zingo mobile, an explorer) can put under its name lookups as a verification layer. |
-| **Proof** | A real testnet payment by name (below); 16/16 testnet and 439/439 mainnet names verified against the chain; 0 disagreements between two independent rule checks. |
+| **Proof** | A real testnet payment by name (below); every testnet (20/20) and mainnet (439/439) name verified against the chain; 0 disagreements between two independent rule checks. |
 
 ## Quick start
 
@@ -55,15 +55,39 @@ N** (ADR 0004). `make demo` does the same with nothing trusted but the chain
 built from this repo:
 
 ```text
-E2E_PLACEHOLDER
+$ zingo-cli --chain testnet --server https://testnet.zec.rocks:443 --waitsync \
+    quicksend almatymeetup.zec 10000 "zns-verifier e2e: paid by name, checked on chain"
+almatymeetup.zec -> utest1ht8rwfa5jrac5j3yth40n64wlfhm45xnyxhnfgtxv2a6cz2yd3k0cpsupj83qael3zhm7avqtjcrrxkcm378p6xfd5jqav2hzs9d67sc
+  (verified on chain: claim at block 4756701, tx 97de0167b6a57471a73c8d2330143183e62cd6133d0a29d0d985ebcbb391042a;
+   registry verified to 4763140, live; resolver not consulted: resolver unreachable: no answer within 60s)
+{
+  "txids": [
+    "fe5e909d0524dc1e9cf7ced1ac444e60cd60491e13359bd0b4d30289b24a5467"
+  ],
+  "transmissions": [
+    {
+      "txid": "fe5e909d0524dc1e9cf7ced1ac444e60cd60491e13359bd0b4d30289b24a5467",
+      "over_mixnet": true,
+      "destination": "testnet.zec.rocks",
+      "rtt_ms": 44797
+    }
+  ]
+}
 ```
 
-**Audits against the chain** (Dec 19, 2026):
+The address came from the chain registry. In this run the name server's
+list did not arrive over Nym within 60 s, so the wallet said so and paid on
+the chain's answer alone; the transaction itself was sent through the
+mixnet. Afterwards `names history` labels the paid address with
+`almatymeetup` and `almatyvoter`, both confirmed on chain.
+
+**Audits against the chain:**
 
 | Network | Names | Name server agrees | Name Note transactions judged by both checks | Disagreements |
 |---|---|---|---|---|
-| testnet (to block 4,762,777) | 16 | 16/16 | 22 | 0 |
-| mainnet (to block 3,693,583) | 439 | 439/439 | 441 | 0 |
+| testnet, Dec 19 (to block 4,762,777) | 16 | 16/16 | 22 | 0 |
+| testnet, Dec 20 (to block 4,763,152) | 20 | 20/20 | 26 | 0 |
+| mainnet, Dec 19 (to block 3,693,583) | 439 | 439/439 | 441 | 0 |
 
 ## Why chain verification
 
