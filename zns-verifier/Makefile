@@ -4,7 +4,7 @@ DB  ?= .run/zns-$(NET).sqlite
 BIN := target/release
 NAME ?= almatymeetup
 
-.PHONY: build test demo demo-fast verify clean
+.PHONY: build test demo demo-fast demo-video verify clean
 build:
 	cargo build --release
 
@@ -48,6 +48,10 @@ demo-fast: build
 	-$(FAST) --no-sync verify --resolver http://127.0.0.1:8090
 	@kill `cat .run/mock.pid` 2>/dev/null; rm -f .run/mock.pid
 	@echo "FAST MODE trusted the snapshot up to its block N. Run 'make demo' to rebuild from the mint birthday."
+
+# The video's key scene: an evil name server, and the refusal. About 40 s.
+demo-video: build
+	demo/video.sh
 
 clean:
 	rm -rf .run

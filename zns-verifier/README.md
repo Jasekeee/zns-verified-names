@@ -12,11 +12,51 @@ cross-check, and any disagreement is a refusal.
 > Status: hackathon build (Zcash Build Weekend, Dec 2026). Testnet for
 > payments; mainnet only read.
 
+## Why chain verification
+
+Downloading a resolver's whole name list is a good privacy step: the server
+cannot see which name you look up. It does not make the answers true. A
+wallet that labels payment history or resolves `send alice.zec` from that
+list shows whatever the server put in it. A server can be wrong in several
+ways: it can be compromised, coerced, stale, or point at another registry.
+
+Here the server rebinds one name (`make demo-video`, real testnet data):
+
+```text
+── A wallet that trusts the name server ─────────────────────────────
+  pay almatymeetup.zec  →  utest15wkva8zqqqhw…qtpuv3vty7
+── zns-verifier: the Zcash chain, checked with the registry's viewing key
+  pay almatymeetup.zec  →  utest1ht8rwfa5jrac…2hzs9d67sc
+  Name Note claim at block 4756701, tx 97de0167b6a57471…
+── verdict ──────────────────────────────────────────────────────────
+  REFUSED  the server lied about almatymeetup.zec (address). Nothing is sent.
+```
+
+The same lie in a history view (`whois`):
+
+```text
+── A wallet that trusts the name server labels it
+  almatymeetup.zec
+  amsterdam.zec
+── zns-verifier: names the chain binds to this address
+  amsterdam.zec  Name Note claim at block 4619166, tx aedb4598cdf5323a…
+── verdict ──────────────────────────────────────────────────────────
+  FALSE LABEL  almatymeetup.zec is NOT this address. On chain it belongs to utest1ht8rwfa5jrac…2hzs9d67sc.
+```
+
+zns-verifier keeps the privacy of the full-list download and adds the
+check. It can sit under any interface (Zingo PC, Zingo mobile, another
+wallet, a block explorer) as a verification layer. The interface keeps its
+lookup and asks `resolve` or `whois` before it shows a name or sends money.
+The library takes the server's list from any transport (`snapshot_with`),
+so the list can come over Nym, HTTPS or a cache.
+
 ## Quick start
 
 ```sh
 make demo          # testnet, no keys, no funds; full rebuild from the mint birthday, about 8 minutes
 make demo-fast     # same steps in about 30 seconds; TRUSTS a committed snapshot up to its block N
+make demo-video    # the evil-server scene: side-by-side "server says / chain says", about 40 s
 ```
 
 `make demo-fast` starts from `snapshots/zns-testnet.sqlite`, a registry this
@@ -39,7 +79,7 @@ Commands:
 zns-verifier [--network testnet|mainnet] sync
 zns-verifier [--network ...] verify  [--resolver URL] [--json]
 zns-verifier [--network ...] resolve NAME [--resolver URL] [--json]
-zns-verifier [--network ...] whois UNIFIED_ADDRESS
+zns-verifier [--network ...] whois UNIFIED_ADDRESS [--resolver URL]
 zns-verifier --offline [--max-age-mins 1440] resolve NAME   # no network; cache height and age shown
 mock-resolver --mode honest|evil|wrongkey|down [--target NAME] [--port 8090]
 ```
