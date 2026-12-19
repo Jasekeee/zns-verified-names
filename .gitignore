@@ -1,0 +1,9 @@
+target/
+vendor/
+.env
+.env.*
+*.sqlite
+*.sqlite-*
+*.db
+.DS_Store
+.run/

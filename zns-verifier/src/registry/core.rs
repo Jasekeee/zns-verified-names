@@ -1,0 +1,2541 @@
+// Vendored from zcashme/zns-resolver @ b5a1ccb78eafe4c3b360f98611906d128496bc08
+// (src/core.rs, license "MIT OR Apache-2.0" per its Cargo.toml).
+// Local changes are marked "zns-verifier:"; see VENDORED.md.
+
+//! Transactional core of the registry.
+
+use std::collections::HashSet;
+
+use orchard::note::{ExtractedNoteCommitment, Nullifier};
+use rusqlite::{self as rusqlite, params, Connection, OptionalExtension, Row, Transaction};
+use seer_sync::sync::scan::{OrchardOutput, WalletTx};
+use seer_sync::{Cursor, Nullifiers};
+use zcash_address::unified::Encoding as _;
+use zcash_primitives::block::BlockHash;
+use zcash_protocol::consensus::BlockHeight;
+use zns_verify::{Action, Memo, NameNote, Tip};
+
+use super::anchor_lineage::{Adoption, Lineage, Position, Retirement, TxAnchorFacts};
+use super::nf::{AnchorNf, TipNf};
+use super::notes;
+use super::{Event, Registration};
+
+/// One candidate: a Name Note the registry received, whose memo binds to its
+/// published commitment and names a revision-0 unified address on this
+/// network. Identified once per block; every stage reads this form.
+/// Flattened from the scan output so the admission boundary is
+/// constructible in tests.
+struct Candidate<'a> {
+    action_index: usize,
+    txid: [u8; 32],
+    memo: &'a [u8],
+    note: NameNote<'a>,
+    /// The published commitment the binding was verified against.
+    cand_cmx: [u8; 32],
+    /// The note's nullifier: the name's tip nullifier once admitted.
+    nf: Nullifier,
+}
+
+impl Candidate<'_> {
+    fn name(&self) -> &str {
+        self.note.name().as_str()
+    }
+}
+
+/// One transaction under the law: its identity and position, and its
+/// anchor facts.
+struct TxLaw {
+    txid: [u8; 32],
+    tx_index: u32,
+    height: u32,
+    facts: TxAnchorFacts,
+}
+
+pub(crate) fn install_registry_config(
+    conn: &Connection,
+    ufvk: &str,
+    network: &str,
+    birthday: u32,
+) -> rusqlite::Result<()> {
+    let Some((stored_ufvk, stored_net, stored_birthday)) = registry_config(conn)? else {
+        conn.execute(
+            "INSERT INTO registry_account (id, ufvk, network, birthday) VALUES (0, ?1, ?2, ?3)",
+            params![ufvk, network, birthday as i64],
+        )?;
+        return Ok(());
+    };
+
+    if stored_ufvk == ufvk && stored_net == network && stored_birthday == birthday as i64 {
+        return Ok(());
+    }
+
+    // Nothing has been scanned, so the row is only the first-open seed and
+    // can still take the configuration this process was built with.
+    if !scan_has_started(conn)? {
+        tracing::info!("registry has no scan yet; storing the current configuration");
+        conn.execute(
+            "UPDATE registry_account SET ufvk = ?1, network = ?2, birthday = ?3 WHERE id = 0",
+            params![ufvk, network, birthday as i64],
+        )?;
+        return Ok(());
+    }
+
+    if stored_ufvk != ufvk || stored_net != network {
+        return Err(config_refused(
+            "registry database belongs to a different ufvk or network",
+        ));
+    }
+
+    // A database that has scanned keeps the birthday it started from.
+    tracing::warn!(
+        stored = stored_birthday,
+        configured = birthday,
+        "stored birthday differs from this binary; keeping the stored birthday"
+    );
+    Ok(())
+}
+
+/// Whether any chain observation has been stored. A lone account row is not
+/// a scan.
+fn scan_has_started(conn: &Connection) -> rusqlite::Result<bool> {
+    let started: i64 = conn.query_row(
+        "SELECT (sync_height IS NOT NULL)
+            OR EXISTS(SELECT 1 FROM anchor_facts)
+            OR EXISTS(SELECT 1 FROM name_events)
+            OR EXISTS(SELECT 1 FROM names)
+         FROM registry_account WHERE id = 0",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(started != 0)
+}
+
+fn config_refused(detail: &str) -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+        Some(detail.to_string()),
+    )
+}
+
+/// One identified Name Note: everything `Candidate` needs except the parse,
+/// which borrows the per-block memo arena.
+struct Source<'a> {
+    action_index: usize,
+    cand_cmx: [u8; 32],
+    nf: Nullifier,
+    memo: &'a [u8],
+    txid: [u8; 32],
+}
+
+/// The main write path: identifying Name Notes and anchor-fact bookkeeping,
+/// then admission in canonical transaction order. Admission applies the chain rule,
+/// commitment binding and consumption proof.
+/// All work runs in one transaction, so readers see pre-batch or post-batch
+/// state, never partial. `lineage` is the fold of the facts at the start of
+/// the batch. The connection lock makes this the sole mutator; tip reads and
+/// writes share the transaction.
+pub(crate) fn apply_batch(
+    conn: &Connection,
+    scanned: Cursor,
+    transactions: &[WalletTx],
+    mut lineage: Lineage,
+    // zns-verifier: the network is an argument instead of the build-time
+    // `crate::NETWORK`, so one binary serves mainnet and testnet.
+    expected_network: zcash_protocol::consensus::NetworkType,
+) -> rusqlite::Result<()> {
+    let db_tx = conn.unchecked_transaction()?;
+
+    // The live name nullifiers feed the claim law's no-name-spend condition.
+    let mut live_names: HashSet<TipNf> = live_name_nullifiers(&db_tx)?;
+
+    // Derivation: consider each block's candidates per name. A name note
+    // references the accepted predecessor and authenticates by consuming
+    // mint-owned money; the resolver's only decisions are order and state.
+    for block in transactions.chunk_by(|a, b| a.height == b.height) {
+        let height = u32::from(block[0].height);
+
+        // Identifying Name Notes, in order: the registry received the note
+        // (it has a nullifier), its memo decodes to a Name Note, the memo
+        // gives the note's rseed, and the memo's UA is a revision-0 unified
+        // address on this network. Each Name Note's memo is parsed once, into
+        // a per-block arena the candidates borrow.
+        let mut memos: Vec<Memo> = Vec::new();
+        let mut sources: Vec<Source> = Vec::new();
+        for tx in block {
+            let txid = *tx.txid.as_ref();
+            for output in &tx.ironwood_outputs {
+                let action_index = output.index as usize;
+                let cand_note = &output.note;
+
+                // Gate: a note the registry received, the only kind with a
+                // nullifier to watch. The scan also recovers outgoing outputs,
+                // which have none.
+                let Some(nf) = output.nf else {
+                    candidate_dropped("not a received registry note", &txid, action_index);
+                    continue;
+                };
+                let Some(memo) = &output.memo else {
+                    candidate_dropped("missing memo", &txid, action_index);
+                    continue;
+                };
+                let Ok(zns_memo) = Memo::from_bytes(memo) else {
+                    candidate_dropped("undecodable memo", &txid, action_index);
+                    continue;
+                };
+                // Gate: protocol parse. The kernel's structural rules are the
+                // authority — invalid statements never become candidates.
+                let Ok(note) = NameNote::parse(&zns_memo) else {
+                    candidate_dropped("memo is not a name note", &txid, action_index);
+                    continue;
+                };
+                // Gate: binding — the record gives the note's rseed.
+                if !notes::binds(&zns_memo, &note, cand_note) {
+                    candidate_dropped("commitment does not bind", &txid, action_index);
+                    continue;
+                }
+                // Gate: the bound UA must decode as a Unified Address on this
+                // network (restores 304193b, lost in the #27 refactor).
+                let ua = note.ua().as_str();
+                let Some((ua_network, revision, _)) =
+                    zcash_address::unified::Address::decode(ua).ok()
+                else {
+                    candidate_dropped("ua does not decode", &txid, action_index);
+                    continue;
+                };
+                if ua_network != expected_network {
+                    candidate_dropped("ua is for another network", &txid, action_index);
+                    continue;
+                }
+                // The mint writes a Revision 0 or Revision 2 unified address
+                // (ZIP 316) as it was given; any other revision is one the mint
+                // cannot have produced.
+                if !matches!(
+                    revision,
+                    zcash_address::unified::Revision::R0 | zcash_address::unified::Revision::R2
+                ) {
+                    candidate_dropped("ua is not revision 0 or 2", &txid, action_index);
+                    continue;
+                }
+
+                memos.push(zns_memo);
+                sources.push(Source {
+                    action_index,
+                    cand_cmx: ExtractedNoteCommitment::from(cand_note.commitment()).to_bytes(),
+                    nf,
+                    memo: memo.as_slice(),
+                    txid,
+                });
+            }
+        }
+        let mut candidates = Vec::with_capacity(memos.len());
+        for (memo, src) in memos.iter().zip(&sources) {
+            // Identification already parsed this memo. A second failure aborts
+            // the batch instead of panicking while the database lock is held.
+            let note = NameNote::parse(memo)
+                .map_err(|_| invariant_failure("name note failed to reparse"))?;
+            candidates.push(Candidate {
+                action_index: src.action_index,
+                txid: src.txid,
+                memo: src.memo,
+                note,
+                cand_cmx: src.cand_cmx,
+                nf: src.nf,
+            });
+        }
+
+        // The law, in canonical transaction order: the mint evaluates
+        // transactions sequentially, each against the state its
+        // predecessors left. Each transaction's anchor facts land with
+        // their positions, its candidate is judged against the lineage and
+        // the name state of its own position, and its verdict is visible
+        // to the next transaction in the block.
+        let mut txs: Vec<&WalletTx> = block.iter().collect();
+        txs.sort_by_key(|tx| tx.tx_index);
+        for tx in txs {
+            let txid = *tx.txid.as_ref();
+            let tx_index = tx.tx_index;
+            let name_notes = candidates.iter().filter(|c| c.txid == txid).count();
+
+            // Spends are recorded whatever the verdict: a later transaction
+            // can retire an anchor this one did not create.
+            for spend in &tx.ironwood_spends {
+                let nf = AnchorNf::from_scan(spend.nf);
+                let updated = db_tx.execute(
+                    "UPDATE anchor_facts SET spent_height = ?1, spent_tx_index = ?2, spent_action_index = ?3
+                     WHERE nullifier = ?4 AND spent_height IS NULL",
+                    params![
+                        height as i64,
+                        tx_index as i64,
+                        spend.index as i64,
+                        nf.as_bytes().as_slice()
+                    ],
+                )?;
+                // Name-tip spends are watched and revealed here, and they are
+                // not anchor facts. Any other miss is a spend we cannot place.
+                if updated == 0 && !live_names.contains(&TipNf::from_revealed(&nf)) {
+                    tracing::debug!(
+                        nullifier = ?nf.as_bytes(),
+                        height,
+                        tx_index,
+                        "spend matched no anchor fact"
+                    );
+                }
+            }
+
+            // Every zero-value registry note the transaction received (it has
+            // a nullifier), by action index. A claim must create at least one.
+            let zero_value_notes: Vec<(u32, AnchorNf)> = anchor_outputs(tx, &candidates)
+                .filter(|o| o.note.value().inner() == 0)
+                .filter_map(|o| o.nf.map(|nf| (o.index, AnchorNf::from_scan(nf))))
+                .collect();
+            let mut law = TxLaw {
+                txid,
+                tx_index,
+                height,
+                facts: TxAnchorFacts {
+                    adoptions: zero_value_notes
+                        .iter()
+                        .map(|&(_, nf)| Adoption { nf })
+                        .collect(),
+                    retirements: tx
+                        .ironwood_spends
+                        .iter()
+                        .map(|s| Retirement {
+                            nf: AnchorNf::from_scan(s.nf),
+                        })
+                        .collect(),
+                    name_notes,
+                    claim_successor: false,
+                },
+            };
+            let seated = apply_transaction(&db_tx, &candidates, &law, &lineage, &mut live_names)?;
+            law.facts.claim_successor = seated;
+            // Only the birthday block's notes and an admitted claim's new
+            // anchors are anchor facts, joining the pool and stored for the
+            // replay. A zero-value note anywhere else is neither.
+            if lineage.keeps_anchor_note(height, seated) {
+                for (action_index, nf) in &zero_value_notes {
+                    db_tx.execute(
+                        "INSERT OR IGNORE INTO anchor_facts (nullifier, value, height, tx_index, action_index, name_note_candidates, claim_successor, spent_height)
+                         VALUES (?1, 0, ?2, ?3, ?4, ?5, ?6, NULL)",
+                        params![
+                            nf.as_bytes().as_slice(),
+                            height as i64,
+                            tx_index as i64,
+                            *action_index as i64,
+                            name_notes as i64,
+                            seated as i64,
+                        ],
+                    )?;
+                }
+            } else {
+                law.facts.adoptions.clear();
+            }
+            lineage.step_tx(height, &law.facts);
+        }
+    }
+
+    set_checkpoint_in_tx(&db_tx, &scanned)?;
+    db_tx.commit()?;
+    Ok(())
+}
+
+/// The zero-value anchor facts, as adoption and retirement events. The caller
+/// folds them with [`fold_lineage`] after releasing the database lock.
+pub(crate) fn lineage_facts(conn: &Connection) -> rusqlite::Result<Vec<(Position, FactEvent)>> {
+    let mut stmt = conn.prepare(
+        "SELECT nullifier, height, tx_index, action_index, claim_successor,
+                spent_height, spent_tx_index, spent_action_index
+         FROM anchor_facts
+         WHERE value = 0",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, Vec<u8>>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, i64>(3)?,
+            row.get::<_, i64>(4)?,
+            row.get::<_, Option<i64>>(5)?,
+            row.get::<_, Option<i64>>(6)?,
+            row.get::<_, Option<i64>>(7)?,
+        ))
+    })?;
+    let mut events = Vec::new();
+    for row in rows {
+        let (nf, height, tx_index, action_index, claim_successor, spent_h, spent_tx, spent_a) =
+            row?;
+        let nf_bytes: [u8; 32] = nf.try_into().map_err(|_| corrupt_record())?;
+        let nf = AnchorNf::from_bytes(&nf_bytes);
+        let adopt_at = Position {
+            height: row_u32(height)?,
+            tx_index: row_u32(tx_index)?,
+            action_index: row_u32(action_index)?,
+        };
+        events.push((
+            adopt_at,
+            FactEvent::Adoption {
+                nf,
+                claim_successor: claim_successor != 0,
+            },
+        ));
+        if let (Some(sh), Some(stx), Some(sa)) = (spent_h, spent_tx, spent_a) {
+            events.push((
+                Position {
+                    height: row_u32(sh)?,
+                    tx_index: row_u32(stx)?,
+                    action_index: row_u32(sa)?,
+                },
+                FactEvent::Retirement(nf),
+            ));
+        }
+    }
+    Ok(events)
+}
+
+/// The transaction's registry outputs other than its name notes: the notes
+/// that can be anchors.
+fn anchor_outputs<'t>(
+    tx: &'t WalletTx,
+    candidates: &[Candidate<'_>],
+) -> impl Iterator<Item = &'t OrchardOutput> {
+    let txid = *tx.txid.as_ref();
+    let name_notes: Vec<u32> = candidates
+        .iter()
+        .filter(|candidate| candidate.txid == txid)
+        .filter_map(|candidate| u32::try_from(candidate.action_index).ok())
+        .collect();
+    tx.ironwood_outputs
+        .iter()
+        .filter(move |output| !name_notes.contains(&output.index))
+}
+
+fn row_u32(value: i64) -> rusqlite::Result<u32> {
+    u32::try_from(value).map_err(|_| corrupt_record())
+}
+
+/// Folds anchor facts into the lineage. Each zero-value received note is an
+/// adoption at its own position, each spent zero-value note a retirement at
+/// its spending position. `claim_successor` marks an admitted claim's new
+/// anchors. The notes adopted in the `birthday` block are the starting
+/// anchors.
+pub(crate) fn fold_lineage(birthday: u32, mut events: Vec<(Position, FactEvent)>) -> Lineage {
+    events.sort_by_key(|(pos, _)| *pos);
+
+    // Group by transaction, in canonical order.
+    let mut lineage = Lineage::new(birthday);
+    for group in events.chunk_by(|a, b| (a.0.height, a.0.tx_index) == (b.0.height, b.0.tx_index)) {
+        let height = group[0].0.height;
+        let mut facts = TxAnchorFacts::default();
+        for (_, event) in group.iter().copied() {
+            match event {
+                FactEvent::Adoption {
+                    nf,
+                    claim_successor,
+                } => {
+                    facts.claim_successor = claim_successor;
+                    facts.adoptions.push(Adoption { nf });
+                }
+                FactEvent::Retirement(nf) => facts.retirements.push(Retirement { nf }),
+            }
+        }
+        lineage.step_tx(height, &facts);
+    }
+    // With no live anchors, every claim is rejected (fail closed).
+    tracing::debug!(
+        anchors = lineage.len(),
+        empty = lineage.is_empty(),
+        birthday,
+        "anchor lineage folded from facts"
+    );
+    lineage
+}
+
+/// One replayed fact: a zero-value registry note kept as an anchor fact, or
+/// the spend that retires one.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum FactEvent {
+    Adoption { nf: AnchorNf, claim_successor: bool },
+    Retirement(AnchorNf),
+}
+
+/// The live name tips' nullifiers — the claim law's "spends no live name
+/// note" set.
+fn live_name_nullifiers(conn: &Connection) -> rusqlite::Result<HashSet<TipNf>> {
+    let mut stmt = conn.prepare("SELECT nullifier FROM names")?;
+    let rows = stmt.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
+    let mut set = HashSet::new();
+    for bytes in rows {
+        let bytes: Vec<u8> = bytes?;
+        let len = bytes.len();
+        if let Ok(nf) = <[u8; 32]>::try_from(bytes) {
+            set.insert(TipNf::from_bytes(&nf));
+        } else {
+            tracing::warn!(len, "name nullifier has an unexpected length");
+        }
+    }
+    Ok(set)
+}
+
+/// Judges one transaction's Name Note against the anchor lineage and the
+/// live-name state the earlier transactions left. At most one candidate is
+/// admitted. Returns whether the transaction is an admitted claim.
+///
+/// A transaction that spends a live name's tip without being its one valid
+/// successor is logged and otherwise ignored: the name keeps its last
+/// binding. See [`log_orphaned_tip_spends`].
+fn apply_transaction(
+    db_tx: &Transaction<'_>,
+    candidates: &[Candidate],
+    law: &TxLaw,
+    lineage: &Lineage,
+    live_names: &mut HashSet<TipNf>,
+) -> rusqlite::Result<bool> {
+    let height = law.height;
+    let tx_facts = &law.facts;
+    // The accept path is exactly one candidate. Every other transaction —
+    // candidate-free, or two or more — admits nothing.
+    let candidate = (tx_facts.name_notes == 1)
+        .then(|| candidates.iter().find(|c| c.txid == law.txid))
+        .flatten();
+    let Some(candidate) = candidate else {
+        log_orphaned_tip_spends(db_tx, live_names, tx_facts, height, &law.txid)?;
+        return Ok(false);
+    };
+
+    let binding = read_tip_offline(db_tx, candidate.name())?;
+    let note = &candidate.note;
+    // The predecessor spend and the name-note output are different
+    // actions. The mint's `predecessor_spent` looks at every nullifier
+    // in the transaction, not at the output's own action.
+    let tip_nf = binding.as_ref().map(|b| b.nullifier);
+    let tip_consumed = tip_nf.is_some_and(|nf| {
+        tx_facts
+            .retirements
+            .iter()
+            .any(|r| TipNf::from_revealed(&r.nf) == nf)
+    });
+    let spent_a_live_name = tx_facts
+        .retirements
+        .iter()
+        .any(|r| live_names.contains(&TipNf::from_revealed(&r.nf)));
+
+    match note.action() {
+        Action::Claim => {
+            // Gate: claim. The anchor spend and the
+            // name note are separate actions — fee inputs sit between
+            // them — so the name note's own nullifier is not the anchor.
+            // Spending a live anchor proves the mint made the claim. The
+            // transaction must also spend no live name, and create at least
+            // one new anchor.
+            let law_ok = lineage.spends_live_anchor(tx_facts)
+                && !spent_a_live_name
+                && !tx_facts.adoptions.is_empty();
+            if !law_ok {
+                log_orphaned_tip_spends(db_tx, live_names, tx_facts, height, &candidate.txid)?;
+                return Ok(false);
+            }
+
+            // Gate: chain rule — a claim's predecessor is zero, which
+            // also requires the name free.
+            let Some(expected_prev) =
+                notes::check_chain_rule(binding.as_ref().map(|b| &b.tip), note)
+            else {
+                admission_dropped("chain rule", candidate.name(), &candidate.txid, height);
+                return Ok(false);
+            };
+
+            let nullifier = TipNf::from_scan(candidate.nf);
+            if record_candidate(db_tx, candidate, law, &expected_prev, &nullifier)? {
+                live_names.insert(nullifier);
+            }
+            Ok(true)
+        }
+        Action::Update
+        | Action::Release
+        | Action::Sale
+        | Action::List
+        | Action::Auction
+        | Action::Delist => {
+            // Gate: predecessor — the transaction must consume this
+            // name's live tip, and only this name's. Spending the tip
+            // proves the mint made the note. A sale, list, auction, and
+            // delist spend the tip the way an update does. Anything else
+            // admits nothing.
+            let spent_other_live = tx_facts.retirements.iter().any(|r| {
+                let nf = TipNf::from_revealed(&r.nf);
+                live_names.contains(&nf) && tip_nf != Some(nf)
+            });
+            if !tip_consumed || spent_other_live {
+                log_orphaned_tip_spends(db_tx, live_names, tx_facts, height, &candidate.txid)?;
+                return Ok(false);
+            }
+
+            // The tip was consumed: a valid successor advances an update
+            // or lands a proper release. An invalid one admits nothing.
+            let Some(expected_prev) =
+                notes::check_chain_rule(binding.as_ref().map(|b| &b.tip), note)
+            else {
+                log_orphaned_tip_spends(db_tx, live_names, tx_facts, height, &candidate.txid)?;
+                return Ok(false);
+            };
+
+            // The mint owns the term and liveness clocks (§4.5): its
+            // tracker decides at acceptance whether an update renews
+            // or frees the name. The resolver does not re-evaluate the
+            // deadlines — a mint-authorized update that clears the
+            // predecessor and spend gates is the transition to index,
+            //             so this tip follows the mint's ledger.
+            // A sale, list, auction, or delist stays live on those gates.
+            let nullifier = TipNf::from_scan(candidate.nf);
+            if record_candidate(db_tx, candidate, law, &expected_prev, &nullifier)? {
+                if let Some(live) = binding.as_ref() {
+                    live_names.remove(&live.nullifier);
+                }
+                if matches!(
+                    note.action(),
+                    Action::Update | Action::Sale | Action::List | Action::Auction | Action::Delist
+                ) {
+                    live_names.insert(nullifier);
+                }
+            }
+            Ok(false)
+        }
+    }
+}
+
+fn candidate_dropped(reason: &'static str, txid: &[u8; 32], action_index: usize) {
+    tracing::debug!(reason, txid = ?txid, action_index, "candidate dropped");
+}
+
+fn admission_dropped(reason: &'static str, name: &str, txid: &[u8; 32], height: u32) {
+    tracing::warn!(reason, name, txid = ?txid, height, "admission dropped");
+}
+
+/// Logs every live name whose tip this transaction spent without being its
+/// valid successor. The mint never builds such a spend, so one means a mint
+/// bug or a leaked registry key. Nothing else changes: the name keeps its last
+/// binding, and since its tip is spent, no later note can succeed it.
+fn log_orphaned_tip_spends(
+    db_tx: &Transaction<'_>,
+    live_names: &HashSet<TipNf>,
+    facts: &TxAnchorFacts,
+    height: u32,
+    txid: &[u8],
+) -> rusqlite::Result<()> {
+    for retirement in &facts.retirements {
+        let nf = TipNf::from_revealed(&retirement.nf);
+        if !live_names.contains(&nf) {
+            continue;
+        }
+        let name: String = db_tx
+            .query_row(
+                "SELECT name FROM names WHERE nullifier = ?1",
+                params![nf.as_bytes()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| invariant_failure("live-name set does not match the names table"))?;
+        tracing::error!(
+            name,
+            height,
+            txid = ?txid,
+            nullifier = ?nf.as_bytes(),
+            "a name's registry note was spent without a valid successor; the name keeps its last address and can no longer change"
+        );
+    }
+    Ok(())
+}
+
+/// A Name Note's `expires_at` as the registry stores and serves it: the
+/// memo field, or `"none"`.
+fn expires_field(note: &NameNote<'_>) -> String {
+    note.expires_at()
+        .map(|e| e.field_bytes().to_string())
+        .unwrap_or_else(|| "none".to_string())
+}
+
+/// Records `candidate` as the admitted successor of `expected_prev`. Returns
+/// whether this call inserted the event.
+fn record_candidate(
+    db_tx: &Transaction<'_>,
+    candidate: &Candidate<'_>,
+    law: &TxLaw,
+    expected_prev: &[u8; 32],
+    nullifier: &TipNf,
+) -> rusqlite::Result<bool> {
+    let note = &candidate.note;
+    record_admission(
+        db_tx,
+        &AdmissionRow {
+            name: candidate.name(),
+            height: law.height as i64,
+            action: note.action().as_str(),
+            ua: note.ua().as_str(),
+            expires_at: &expires_field(note),
+            prev: expected_prev.as_slice(),
+            cmx: &candidate.cand_cmx,
+            nullifier: nullifier.as_bytes(),
+            txid: candidate.txid.as_slice(),
+            tx_index: law.tx_index as i64,
+            action_index: candidate.action_index as i64,
+            memo: candidate.memo,
+        },
+    )
+}
+
+/// The columns of one admitted candidate, written to the event log and the
+/// per-name tip in one call.
+struct AdmissionRow<'a> {
+    name: &'a str,
+    height: i64,
+    action: &'a str,
+    ua: &'a str,
+    expires_at: &'a str,
+    prev: &'a [u8],
+    cmx: &'a [u8],
+    nullifier: &'a [u8],
+    txid: &'a [u8],
+    tx_index: i64,
+    action_index: i64,
+    memo: &'a [u8],
+}
+
+/// Writes the event, then the per-name tip. Returns whether this call
+/// inserted the event. A replay of the same primary key leaves the tip
+/// where it stands.
+fn record_admission(db_tx: &Transaction<'_>, row: &AdmissionRow<'_>) -> rusqlite::Result<bool> {
+    let sql_params = params![
+        row.name,
+        row.height,
+        row.action,
+        row.ua,
+        row.expires_at,
+        row.prev,
+        row.cmx,
+        row.nullifier,
+        row.txid,
+        row.tx_index,
+        row.action_index,
+        row.memo,
+    ];
+    let inserted = db_tx.execute(
+        "INSERT OR IGNORE INTO name_events (name, height, action, ua, expires_at, prev, cmx, nullifier, txid, tx_index, action_index, memo)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        sql_params,
+    )?;
+    if inserted == 0 {
+        return Ok(false);
+    }
+    if row.action == "release" {
+        db_tx.execute("DELETE FROM names WHERE name = ?1", params![row.name])?;
+    } else {
+        db_tx.execute(
+            "INSERT INTO names (name, height, action, ua, expires_at, prev, cmx, nullifier, txid, tx_index, action_index, memo)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT (name) DO UPDATE SET
+               height = excluded.height, action = excluded.action, ua = excluded.ua,
+               expires_at = excluded.expires_at,
+               prev = excluded.prev,
+               cmx = excluded.cmx, nullifier = excluded.nullifier,
+               txid = excluded.txid, tx_index = excluded.tx_index,
+               action_index = excluded.action_index,
+               memo = excluded.memo",
+            sql_params,
+        )?;
+    }
+    Ok(true)
+}
+
+pub(crate) fn rewind(conn: &Connection, to: Cursor) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    // `to` is the last surviving block; rows above it are the discarded chain.
+    let kept = i64::from(u32::from(to.height));
+
+    let mut stmt = tx.prepare("SELECT DISTINCT name FROM name_events WHERE height > ?1")?;
+    let affected: Vec<String> = stmt
+        .query_map(params![kept], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    drop(stmt);
+
+    tx.execute("DELETE FROM name_events WHERE height > ?1", params![kept])?;
+    tx.execute("DELETE FROM anchor_facts WHERE height > ?1", params![kept])?;
+    tx.execute(
+        "UPDATE anchor_facts
+         SET spent_height = NULL, spent_tx_index = NULL, spent_action_index = NULL
+         WHERE spent_height > ?1",
+        params![kept],
+    )?;
+
+    for name in &affected {
+        rebuild_name_tip(&tx, name)?;
+    }
+
+    // Keep the hash so a restart resumes after `to`, not at the birthday.
+    set_checkpoint_in_tx(&tx, &to)?;
+
+    tx.commit()?;
+    Ok(())
+}
+
+// ── reads (free functions; called directly on a locked connection) ──────
+
+pub(crate) fn nullifiers(conn: &Connection) -> rusqlite::Result<Nullifiers> {
+    let ironwood: Vec<Nullifier> = ironwood_nullifiers(conn)?
+        .into_iter()
+        .filter_map(|bytes| match Option::from(Nullifier::from_bytes(&bytes)) {
+            Some(decoded) => Some(decoded),
+            None => {
+                tracing::warn!(nullifier = ?bytes, "watch-set nullifier failed to decode");
+                None
+            }
+        })
+        .collect();
+
+    Ok(Nullifiers {
+        sapling: vec![],
+        orchard: vec![],
+        ironwood,
+    })
+}
+
+pub(crate) fn birthday(conn: &Connection) -> rusqlite::Result<BlockHeight> {
+    let b: i64 = conn.query_row(
+        "SELECT birthday FROM registry_account WHERE id = 0",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(BlockHeight::from_u32(b as u32))
+}
+
+/// The sync position, decoded from the registry's account row. `None` = no
+/// checkpoint yet (or one that failed to decode — healed by rescanning from
+/// the birthday; the index replays idempotently).
+pub(crate) fn checkpoint(conn: &Connection) -> rusqlite::Result<Option<Cursor>> {
+    let row: Option<(Option<i64>, Option<Vec<u8>>)> = conn
+        .query_row(
+            "SELECT sync_height, sync_hash FROM registry_account WHERE id = 0",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((height, hash)) = row else {
+        return Ok(None);
+    };
+    match (height, hash) {
+        (Some(h), Some(bytes)) if bytes.len() == 32 => Ok(Some(Cursor {
+            height: BlockHeight::from_u32(h as u32),
+            hash: BlockHash(bytes.as_slice().try_into().expect("32 bytes checked above")),
+        })),
+        (Some(_), Some(bytes)) => {
+            tracing::warn!(
+                bytes = bytes.len(),
+                "sync position is corrupt; rescanning from the birthday"
+            );
+            Ok(None)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// The watch-set: every nullifier whose consumption we must detect —
+/// unspent anchors plus every admitted name tip. The two families meet
+/// here as bytes for seer-sync, which has one ironwood watch list.
+pub(crate) fn ironwood_nullifiers(conn: &Connection) -> rusqlite::Result<Vec<[u8; 32]>> {
+    let mut statement = conn.prepare(
+        "SELECT nullifier FROM anchor_facts
+         WHERE value = 0 AND spent_height IS NULL
+         UNION
+         SELECT nullifier FROM names",
+    )?;
+    let rows = statement.query_map([], |row| {
+        let bytes: Vec<u8> = row.get(0)?;
+        bytes.try_into().map_err(|_| corrupt_record())
+    })?;
+    rows.collect()
+}
+
+pub(crate) fn resolve_by_name(
+    conn: &Connection,
+    name: &str,
+) -> rusqlite::Result<Option<Registration>> {
+    conn.query_row(
+        "SELECT name, ua, txid, height, action, memo FROM names WHERE name = ?1",
+        params![name],
+        registration_from_row,
+    )
+    .optional()
+}
+
+pub(crate) fn registrations_by_ua(
+    conn: &Connection,
+    ua: &str,
+    limit: u32,
+    offset: u32,
+) -> rusqlite::Result<(Vec<Registration>, u64)> {
+    let total: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM names WHERE ua = ?1",
+        params![ua],
+        |r| r.get(0),
+    )?;
+    let mut stmt = conn.prepare(
+        "SELECT name, ua, txid, height, action, memo FROM names
+         WHERE ua = ?1 ORDER BY name LIMIT ?2 OFFSET ?3",
+    )?;
+    let rows = stmt
+        .query_map(params![ua, limit, offset], registration_from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok((rows, total as u64))
+}
+
+/// Every live registration, sorted by name, unpaginated.
+pub(crate) fn all_registrations(conn: &Connection) -> rusqlite::Result<Vec<Registration>> {
+    let mut stmt =
+        conn.prepare("SELECT name, ua, txid, height, action, memo FROM names ORDER BY name")?;
+    let rows = stmt.query_map([], registration_from_row)?;
+    rows.collect()
+}
+
+pub(crate) fn list_registrations(
+    conn: &Connection,
+    limit: u32,
+    offset: u32,
+) -> rusqlite::Result<(Vec<Registration>, u64)> {
+    let total: i64 = conn.query_row("SELECT COUNT(*) FROM names", [], |r| r.get(0))?;
+    let mut stmt = conn.prepare(
+        "SELECT name, ua, txid, height, action, memo FROM names ORDER BY name LIMIT ?1 OFFSET ?2",
+    )?;
+    let rows = stmt
+        .query_map(params![limit, offset], registration_from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok((rows, total as u64))
+}
+
+pub(crate) fn events(
+    conn: &Connection,
+    name: Option<&str>,
+    action: Option<Action>,
+    since_height: Option<u32>,
+    limit: u32,
+    offset: u32,
+) -> rusqlite::Result<(Vec<Event>, u64)> {
+    const WHERE: &str = "WHERE (?1 IS NULL OR name = ?1)
+                         AND (?2 IS NULL OR action = ?2)
+                         AND (?3 IS NULL OR height > ?3)";
+    let p = params![
+        name,
+        action.map(|a| a.as_str()),
+        since_height.map(|h| h as i64),
+        limit,
+        offset
+    ];
+
+    let total: i64 = conn.query_row(
+        &format!("SELECT COUNT(*) FROM name_events {WHERE}"),
+        &p[..3],
+        |r| r.get(0),
+    )?;
+    // `rowid` is unique, so a page cannot skip or repeat a tied row.
+    let mut stmt = conn.prepare(&format!(
+        "SELECT rowid, name, action, ua, txid, height, action_index, memo FROM name_events {WHERE}
+         ORDER BY height DESC, tx_index DESC, action_index DESC, rowid DESC LIMIT ?4 OFFSET ?5"
+    ))?;
+    let events = stmt
+        .query_map(p, |row| {
+            let id: i64 = row.get(0)?;
+            let name: String = row.get(1)?;
+            let action: String = row.get(2)?;
+            let ua: String = row.get(3)?;
+            let txid: Vec<u8> = row.get(4)?;
+            let height: i64 = row.get(5)?;
+            let action_index: i64 = row.get(6)?;
+            let memo: Vec<u8> = row.get(7)?;
+            let zns_memo = Memo::from_bytes(&memo).map_err(|_| corrupt_record())?;
+            let note = parse_stored_record(&zns_memo, &name, &ua).ok_or(corrupt_record())?;
+            let txid: [u8; 32] = txid.try_into().map_err(|_| corrupt_record())?;
+            Ok(Event {
+                id,
+                name: note.name().as_str().to_string(),
+                action: Action::from_bytes(action.as_bytes()).ok_or(corrupt_record())?,
+                ua: note.ua().as_str().to_string(),
+                txid,
+                height: height as u32,
+                action_index: action_index as usize,
+                expires_at: expires_field(&note),
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok((events, total as u64))
+}
+
+// ── helpers ──────────────────────────────────────────────────────────────────
+
+fn registry_config(conn: &Connection) -> rusqlite::Result<Option<(String, String, i64)>> {
+    conn.query_row(
+        "SELECT ufvk, network, birthday FROM registry_account WHERE id = 0",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )
+    .optional()
+}
+
+/// A name's live tip, read inside the batch transaction so a candidate sees
+/// every earlier admission in the same batch.
+struct LiveTip {
+    tip: Tip,
+    nullifier: TipNf,
+}
+
+fn read_tip_offline(conn: &Connection, name: &str) -> rusqlite::Result<Option<LiveTip>> {
+    conn.query_row(
+        "SELECT action, cmx, nullifier FROM names WHERE name = ?1",
+        params![name],
+        |row| {
+            let action =
+                Action::from_bytes(row.get::<_, String>(0)?.as_bytes()).ok_or(corrupt_record())?;
+            let cmx: Vec<u8> = row.get(1)?;
+            let cmx: [u8; 32] = cmx.try_into().map_err(|_| corrupt_record())?;
+            let nullifier: Vec<u8> = row.get(2)?;
+            let nullifier: [u8; 32] = nullifier.try_into().map_err(|_| corrupt_record())?;
+            Ok(LiveTip {
+                tip: Tip { action, cmx },
+                nullifier: TipNf::from_bytes(&nullifier),
+            })
+        },
+    )
+    .optional()
+}
+
+fn set_checkpoint_in_tx(tx: &Transaction<'_>, scanned: &Cursor) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE registry_account SET sync_height = ?1, sync_hash = ?2 WHERE id = 0",
+        params![u32::from(scanned.height) as i64, scanned.hash.0.as_slice()],
+    )?;
+    Ok(())
+}
+
+/// After deleting post-fork events, set `names` to the highest surviving event
+/// for this name (or delete the row if the tip was a release). The surviving
+/// memo must still parse and agree with its columns — a corrupt record fails
+/// the rewind loudly.
+fn rebuild_name_tip(tx: &Transaction<'_>, name: &str) -> rusqlite::Result<()> {
+    let row = tx
+        .query_row(
+            "SELECT action, memo, txid, height, tx_index, action_index, ua, expires_at, prev, cmx, nullifier
+             FROM name_events WHERE name = ?1
+             ORDER BY height DESC, tx_index DESC, action_index DESC LIMIT 1",
+            params![name],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, Vec<u8>>(8)?,
+                    row.get::<_, Vec<u8>>(9)?,
+                    row.get::<_, Vec<u8>>(10)?,
+                ))
+            },
+        )
+        .optional()?;
+
+    tx.execute("DELETE FROM names WHERE name = ?1", params![name])?;
+    let Some((
+        action_col,
+        memo,
+        txid_b,
+        height,
+        tx_index,
+        action_index,
+        ua_b,
+        expires_col,
+        prev_b,
+        cmx_b,
+        nullifier_b,
+    )) = row
+    else {
+        return Ok(());
+    };
+    // The restored record must still parse and agree with its columns.
+    let zns_memo = Memo::from_bytes(&memo).map_err(|_| corrupt_record())?;
+    if parse_stored_record(&zns_memo, name, &ua_b).is_none() {
+        return Err(corrupt_record());
+    }
+    let action = Action::from_bytes(action_col.as_bytes()).ok_or(corrupt_record())?;
+
+    if matches!(
+        action,
+        Action::Claim
+            | Action::Update
+            | Action::Sale
+            | Action::List
+            | Action::Auction
+            | Action::Delist
+    ) {
+        tx.execute(
+            "INSERT INTO names (name, height, action, ua, expires_at, prev, cmx, nullifier, txid, tx_index, action_index, memo)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                name,
+                height,
+                action_col,
+                ua_b,
+                expires_col,
+                prev_b,
+                cmx_b,
+                nullifier_b,
+                txid_b,
+                tx_index,
+                action_index,
+                memo,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// The error for a record that fails the read-time check: its memo no longer
+/// parses, or disagrees with its identity columns. Corrupt and must not be
+/// served.
+fn corrupt_record() -> rusqlite::Error {
+    invariant_failure("registry record is corrupt")
+}
+
+/// A state the scan must not commit: the batch returns this and rolls back
+/// instead of panicking under the database lock.
+fn invariant_failure(detail: &str) -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+        Some(detail.to_string()),
+    )
+}
+
+/// Parses a stored memo and cross-checks it against the record's identity
+/// columns. A record whose memo no longer parses or disagrees with its
+/// columns is corrupt and must not be served.
+fn parse_stored_record<'a>(
+    zns_memo: &'a zns_verify::Memo,
+    name: &str,
+    ua: &str,
+) -> Option<zns_verify::NameNote<'a>> {
+    let note = NameNote::parse(zns_memo).ok()?;
+    if note.name().as_str() != name || note.ua().as_str() != ua {
+        return None;
+    }
+    Some(note)
+}
+
+/// Builds a `Registration` from a `names` record: the memo is parsed and
+/// cross-checked against the identity columns before anything is served.
+fn registration_from_row(r: &Row<'_>) -> rusqlite::Result<Registration> {
+    let name: String = r.get(0)?;
+    let ua: String = r.get(1)?;
+    let txid: Vec<u8> = r.get(2)?;
+    let height: i64 = r.get(3)?;
+    let action: String = r.get(4)?;
+    let memo: Vec<u8> = r.get(5)?;
+
+    let zns_memo = Memo::from_bytes(&memo).map_err(|_| corrupt_record())?;
+    let Some(note) = parse_stored_record(&zns_memo, &name, &ua) else {
+        return Err(corrupt_record());
+    };
+    let txid: [u8; 32] = txid.try_into().map_err(|_| corrupt_record())?;
+    Ok(Registration {
+        name: note.name().as_str().to_string(),
+        ua: note.ua().as_str().to_string(),
+        expires_at: expires_field(&note),
+        txid,
+        height: height as u32,
+        last_action: Action::from_bytes(action.as_bytes()).ok_or(corrupt_record())?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registry::storage::SCHEMA_SQL;
+
+    fn database() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA_SQL).unwrap();
+        conn
+    }
+
+    /// The full listing holds every live name past the 500-name page cap,
+    /// in byte order (digits before letters), and no released name.
+    #[test]
+    fn all_registrations_lists_every_live_name_in_order() {
+        let conn = database();
+        let mut names: Vec<String> = (0..600).map(|i| format!("n{i:03}")).collect();
+        names.push("0a".to_string());
+        names.push("gone".to_string());
+        for (i, name) in names.iter().rev().enumerate() {
+            let memo = format!("ZNS:claim:{name}:u:none:{}", "0".repeat(64));
+            conn.execute(
+                "INSERT INTO names (name, height, action, ua, expires_at, prev, cmx, nullifier, txid, tx_index, action_index, memo)
+                 VALUES (?1, 90, 'claim', 'u', 'none', x'00', x'04', ?2, ?3, 0, 0, ?4)",
+                params![name, (i as u32).to_le_bytes().to_vec(), vec![7u8; 32], memo.as_bytes()],
+            )
+            .unwrap();
+        }
+        conn.execute("DELETE FROM names WHERE name = 'gone'", [])
+            .unwrap();
+
+        let listed: Vec<String> = all_registrations(&conn)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+
+        let mut expected: Vec<String> = names.into_iter().filter(|n| n != "gone").collect();
+        expected.sort();
+        assert_eq!(listed.len(), 601);
+        assert_eq!(listed.first().map(String::as_str), Some("0a"));
+        assert_eq!(listed, expected);
+    }
+
+    /// The current schema preserves its checkpoint on a second open.
+    #[test]
+    fn current_schema_survives_reinstall() {
+        let conn = database();
+        conn.execute(
+            "INSERT INTO registry_account (id, ufvk, network, birthday) VALUES (0, 'ufvk', 'test', 1)",
+            [],
+        )
+        .unwrap();
+        insert_checkpoint(&conn, 42, 7);
+        conn.execute(
+            "INSERT INTO anchor_facts (nullifier, value, height, tx_index, action_index, name_note_candidates, spent_height)
+             VALUES (?1, 0, 10, 0, 0, 0, NULL)",
+            params![vec![1u8; 32]],
+        )
+        .unwrap();
+
+        crate::registry::storage::install_schema(&conn).unwrap();
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 1);
+        let facts: i64 = conn
+            .query_row("SELECT COUNT(*) FROM anchor_facts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(facts, 1, "anchor facts survive a second install");
+        let position: Option<i64> = conn
+            .query_row("SELECT sync_height FROM registry_account", [], |r| r.get(0))
+            .optional()
+            .unwrap();
+        assert_eq!(
+            position,
+            Some(42),
+            "the checkpoint survives a second install"
+        );
+    }
+
+    fn insert_checkpoint(conn: &Connection, height: u32, hash_byte: u8) {
+        conn.execute(
+            "UPDATE registry_account SET sync_height = ?1, sync_hash = ?2 WHERE id = 0",
+            params![height as i64, vec![hash_byte; 32]],
+        )
+        .unwrap();
+    }
+
+    /// The last block a rewind keeps.
+    fn kept(height: u32) -> Cursor {
+        Cursor {
+            height: BlockHeight::from_u32(height),
+            hash: BlockHash([7; 32]),
+        }
+    }
+
+    #[test]
+    fn checkpoint_persists_the_sync_position() {
+        let conn = database();
+        conn.execute(
+            "INSERT INTO registry_account (id, ufvk, network, birthday) VALUES (0, 'ufvk', 'test', 1)",
+            [],
+        )
+        .unwrap();
+        insert_checkpoint(&conn, 42, 7);
+
+        let scanned = checkpoint(&conn).unwrap().unwrap();
+        assert_eq!(scanned.height, BlockHeight::from_u32(42));
+        assert_eq!(scanned.hash.0, [7; 32]);
+    }
+
+    #[test]
+    fn rewind_makes_the_kept_block_the_checkpoint() {
+        let conn = database();
+        conn.execute(
+            "INSERT INTO registry_account (id, ufvk, network, birthday) VALUES (0, 'ufvk', 'test', 1)",
+            [],
+        )
+        .unwrap();
+        insert_checkpoint(&conn, 42, 7);
+        conn.execute(
+            "INSERT INTO anchor_facts (nullifier, value, height, tx_index, action_index, name_note_candidates, spent_height)
+             VALUES (?1, 0, 42, 0, 0, 0, NULL)",
+            params![vec![1u8; 32]],
+        )
+        .unwrap();
+
+        rewind(&conn, kept(40)).unwrap();
+
+        assert_eq!(checkpoint(&conn).unwrap(), Some(kept(40)));
+        let watched: u64 = conn
+            .query_row("SELECT COUNT(*) FROM anchor_facts", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(watched, 0);
+    }
+
+    /// The block before the fork stays, including a spend in it. Replaying
+    /// that event leaves the tip where it stands. The fork itself is dropped.
+    #[test]
+    fn rewind_keeps_the_seam_block_and_replay_leaves_the_tip() {
+        let conn = database();
+        conn.execute(
+            "INSERT INTO registry_account (id, ufvk, network, birthday) VALUES (0, 'ufvk', 'test', 1)",
+            [],
+        )
+        .unwrap();
+        insert_checkpoint(&conn, 50, 7);
+
+        let memo =
+            b"ZNS:claim:z:u:none:0000000000000000000000000000000000000000000000000000000000000000";
+        for (height, txid) in [(39_i64, 1_u8), (40, 2), (41, 3)] {
+            conn.execute(
+                "INSERT INTO name_events (name, height, action, ua, expires_at, prev, cmx, nullifier, txid, tx_index, action_index, memo)
+                 VALUES ('z', ?1, 'claim', 'u', 'none', x'00', x'04', x'5a', ?2, 0, 0, ?3)",
+                params![height, vec![txid; 32], &memo[..]],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO names (name, height, action, ua, expires_at, prev, cmx, nullifier, txid, tx_index, action_index, memo)
+             VALUES ('z', 41, 'claim', 'u', 'none', x'00', x'04', x'5a', ?1, 0, 0, ?2)",
+            params![vec![3_u8; 32], &memo[..]],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO anchor_facts (nullifier, value, height, tx_index, action_index, name_note_candidates, spent_height, spent_tx_index, spent_action_index)
+             VALUES (?1, 0, 30, 0, 0, 0, 40, 0, 0)",
+            params![vec![9_u8; 32]],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO anchor_facts (nullifier, value, height, tx_index, action_index, name_note_candidates, spent_height)
+             VALUES (?1, 0, 40, 0, 0, 0, NULL)",
+            params![vec![8_u8; 32]],
+        )
+        .unwrap();
+
+        rewind(&conn, kept(40)).unwrap();
+
+        let heights: Vec<i64> = {
+            let mut stmt = conn
+                .prepare("SELECT height FROM name_events ORDER BY height")
+                .unwrap();
+            stmt.query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        assert_eq!(heights, vec![39, 40]);
+        let tip_height: i64 = conn
+            .query_row("SELECT height FROM names WHERE name = 'z'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(tip_height, 40);
+        let spent: Option<i64> = conn
+            .query_row(
+                "SELECT spent_height FROM anchor_facts WHERE nullifier = ?1",
+                params![vec![9_u8; 32]],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(spent, Some(40));
+        let seam_facts: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM anchor_facts WHERE nullifier = ?1",
+                params![vec![8_u8; 32]],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(seam_facts, 1);
+
+        let tx = conn.unchecked_transaction().unwrap();
+        let replayed = record_admission(
+            &tx,
+            &AdmissionRow {
+                name: "z",
+                height: 40,
+                action: "claim",
+                ua: "u",
+                expires_at: "none",
+                prev: &[0],
+                cmx: &[4],
+                nullifier: &[0x5a],
+                txid: &[2; 32],
+                tx_index: 0,
+                action_index: 0,
+                memo,
+            },
+        )
+        .unwrap();
+        assert!(!replayed);
+        tx.commit().unwrap();
+
+        let tip_after: i64 = conn
+            .query_row("SELECT height FROM names WHERE name = 'z'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(tip_after, 40);
+        let events: i64 = conn
+            .query_row("SELECT COUNT(*) FROM name_events", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(events, 2);
+    }
+
+    /// The live-name set claimed a nullifier the names table does not have.
+    /// That used to panic under the database lock.
+    #[test]
+    fn an_orphaned_tip_spend_errors_when_the_names_row_is_missing() {
+        let conn = database();
+        let tx = conn.unchecked_transaction().unwrap();
+        let nf = [0x5a_u8; 32];
+        let live_names = HashSet::from([TipNf::from_bytes(&nf)]);
+        let facts = TxAnchorFacts {
+            adoptions: vec![],
+            retirements: vec![Retirement {
+                nf: AnchorNf::from_bytes(&nf),
+            }],
+            name_notes: 0,
+            claim_successor: false,
+        };
+
+        let error = log_orphaned_tip_spends(&tx, &live_names, &facts, 100, &[1; 32]).unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .contains("live-name set does not match the names table"),
+            "{error}"
+        );
+    }
+
+    fn account(conn: &Connection) -> (String, String, i64) {
+        conn.query_row(
+            "SELECT ufvk, network, birthday FROM registry_account WHERE id = 0",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn unscanned_registry_takes_a_new_configuration() {
+        let conn = database();
+        install_registry_config(&conn, "old", "test", 1).unwrap();
+        install_registry_config(&conn, "new", "main", 9).unwrap();
+        assert_eq!(account(&conn), ("new".into(), "main".into(), 9));
+    }
+
+    #[test]
+    fn scanned_registry_refuses_a_different_ufvk_or_network() {
+        let conn = database();
+        install_registry_config(&conn, "ufvk", "test", 1).unwrap();
+        conn.execute(
+            "INSERT INTO anchor_facts (nullifier, value, height, tx_index, action_index, name_note_candidates, spent_height)
+             VALUES (?1, 0, 10, 0, 0, 0, NULL)",
+            params![vec![1u8; 32]],
+        )
+        .unwrap();
+
+        let different_key = install_registry_config(&conn, "other", "test", 1).unwrap_err();
+        assert!(
+            different_key
+                .to_string()
+                .contains("different ufvk or network"),
+            "{different_key}"
+        );
+        let different_network = install_registry_config(&conn, "ufvk", "main", 1).unwrap_err();
+        assert!(
+            different_network
+                .to_string()
+                .contains("different ufvk or network"),
+            "{different_network}"
+        );
+        assert_eq!(account(&conn).0, "ufvk");
+        assert_eq!(account(&conn).1, "test");
+    }
+
+    #[test]
+    fn scanned_registry_keeps_its_birthday() {
+        let conn = database();
+        install_registry_config(&conn, "ufvk", "test", 10).unwrap();
+        conn.execute(
+            "INSERT INTO anchor_facts (nullifier, value, height, tx_index, action_index, name_note_candidates, spent_height)
+             VALUES (?1, 0, 10, 0, 0, 0, NULL)",
+            params![vec![1u8; 32]],
+        )
+        .unwrap();
+
+        install_registry_config(&conn, "ufvk", "test", 99).unwrap();
+        assert_eq!(account(&conn).2, 10);
+    }
+
+    #[test]
+    fn lineage_ignores_payment_notes() {
+        let conn = database();
+        for action in 0..40 {
+            let mut nf = [0u8; 32];
+            nf[0] = action as u8 + 1;
+            conn.execute(
+                "INSERT INTO anchor_facts (nullifier, value, height, tx_index, action_index, name_note_candidates, spent_height)
+                 VALUES (?1, 0, 10, 0, ?2, 0, NULL)",
+                params![nf.to_vec(), action],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO anchor_facts (nullifier, value, height, tx_index, action_index, name_note_candidates, spent_height)
+             VALUES (?1, 5, 11, 0, 0, 0, NULL)",
+            params![vec![2u8; 32]],
+        )
+        .unwrap();
+
+        let lineage = fold_lineage(10, lineage_facts(&conn).unwrap());
+        assert_eq!(lineage.len(), 40);
+        assert_eq!(ironwood_nullifiers(&conn).unwrap().len(), 40);
+    }
+
+    /// A stored zero-value note outside the birthday block is not a starting
+    /// anchor, so the fold does not adopt it.
+    #[test]
+    fn a_stored_note_outside_the_birthday_block_does_not_join() {
+        let conn = database();
+        conn.execute(
+            "INSERT INTO anchor_facts (nullifier, value, height, tx_index, action_index, name_note_candidates, spent_height)
+             VALUES (?1, 0, 10, 0, 0, 0, NULL)",
+            params![vec![1u8; 32]],
+        )
+        .unwrap();
+
+        let lineage = fold_lineage(9, lineage_facts(&conn).unwrap());
+        assert!(lineage.is_empty());
+    }
+
+    /// A stored adoption, the spend that retires it, and the successor note
+    /// fold to the pool the batch would keep. The successor is outside the
+    /// birthday block, so it enters only because the stored row says it is a
+    /// claim successor.
+    #[test]
+    fn lineage_facts_replay_a_spent_anchor_and_its_successor() {
+        let conn = database();
+        let mut spent = [0u8; 32];
+        spent[0] = 1;
+        for seed in 1..=40 {
+            let mut nullifier = [0u8; 32];
+            nullifier[0] = seed;
+            conn.execute(
+                "INSERT INTO anchor_facts (nullifier, value, height, tx_index, action_index, name_note_candidates, claim_successor, spent_height)
+                 VALUES (?1, 0, 10, 0, ?2, 0, 0, NULL)",
+                params![nullifier.as_slice(), i64::from(seed) - 1],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "UPDATE anchor_facts SET spent_height = 12, spent_tx_index = 0, spent_action_index = 0
+             WHERE nullifier = ?1",
+            params![spent.as_slice()],
+        )
+        .unwrap();
+        let mut successor = [0u8; 32];
+        successor[0] = 200;
+        conn.execute(
+            "INSERT INTO anchor_facts (nullifier, value, height, tx_index, action_index, name_note_candidates, claim_successor, spent_height)
+             VALUES (?1, 0, 12, 0, 1, 1, 1, NULL)",
+            params![successor.as_slice()],
+        )
+        .unwrap();
+
+        let lineage = fold_lineage(10, lineage_facts(&conn).unwrap());
+
+        assert_eq!(lineage.len(), 40);
+        assert!(lineage.contains(&AnchorNf::from_bytes(&successor)));
+        assert!(!lineage.contains(&AnchorNf::from_bytes(&spent)));
+    }
+
+    #[test]
+    fn a_fact_height_that_does_not_fit_fails_the_snapshot() {
+        let conn = database();
+        conn.execute(
+            "INSERT INTO anchor_facts (nullifier, value, height, tx_index, action_index, name_note_candidates, spent_height)
+             VALUES (?1, 0, -1, 0, 0, 0, NULL)",
+            params![vec![1u8; 32]],
+        )
+        .unwrap();
+
+        let error = lineage_facts(&conn).unwrap_err();
+        assert!(
+            error.to_string().contains("registry record is corrupt"),
+            "{error}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod admission {
+    use super::*;
+    use crate::registry::storage::SCHEMA_SQL;
+    use orchard::keys::{FullViewingKey, Scope, SpendingKey};
+    use orchard::note::{Note, NoteVersion};
+    use zcash_address::unified;
+    use zcash_protocol::consensus::Parameters;
+    use zcash_protocol::TxId;
+    use zns_verify::{name_note_rseed, PrevCmx};
+
+    const RAW_ADDR: [u8; 43] = [
+        7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+
+    fn fvk() -> FullViewingKey {
+        FullViewingKey::from(&SpendingKey::from_bytes([7u8; 32]).expect("spending key"))
+    }
+
+    /// An orchard-only unified address for the active network.
+    fn test_ua() -> String {
+        let network = crate::NETWORK.network_type();
+        unified::Address::try_from_items(
+            unified::Revision::R0,
+            vec![unified::Uitem::Data(unified::Receiver::Orchard([0x03; 43]))],
+        )
+        .expect("orchard-only UA")
+        .encode(&network)
+    }
+
+    fn memo_for(action: &str, name: &str, prev: &[u8; 32]) -> Memo {
+        Memo::from_bytes(format!("ZNS:{action}:{name}:{}:none:{}", test_ua(), hex(prev)).as_bytes())
+            .expect("memo")
+    }
+
+    fn list_memo(name: &str, prev: &[u8; 32]) -> Memo {
+        Memo::from_bytes(
+            format!("ZNS:list:{name}:{}:none:t1abc:5:{}", test_ua(), hex(prev)).as_bytes(),
+        )
+        .expect("list memo")
+    }
+
+    fn sale_memo(name: &str, ua: &str, prev: &[u8; 32]) -> Memo {
+        Memo::from_bytes(format!("ZNS:sale:{name}:{ua}:none:{}", hex(prev)).as_bytes())
+            .expect("sale memo")
+    }
+
+    fn hex(bytes: &[u8; 32]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn nf(seed: u8) -> AnchorNf {
+        let mut bytes = [0u8; 32];
+        bytes[0] = seed;
+        AnchorNf::from_bytes(&bytes)
+    }
+
+    /// A zero-value note addressed to the test recipient.
+    fn test_note() -> Note {
+        note_with_rseed([4u8; 32])
+    }
+
+    /// A zero-value note to the test recipient with the given rseed.
+    fn note_with_rseed(rseed: [u8; 32]) -> Note {
+        note(0, rseed)
+    }
+
+    /// A note of `zatoshis` to the test recipient with the given rseed.
+    fn note(zatoshis: u64, rseed: [u8; 32]) -> Note {
+        use orchard::note::{RandomSeed, Rho};
+        use orchard::value::NoteValue;
+        let recipient = orchard::Address::from_raw_address_bytes(&RAW_ADDR)
+            .into_option()
+            .expect("address");
+        let rho = Rho::from_bytes(&[9u8; 32]).into_option().expect("rho");
+        let rseed = RandomSeed::from_bytes(rseed, &rho)
+            .into_option()
+            .expect("rseed");
+        Note::from_parts(
+            recipient,
+            NoteValue::from_raw(zatoshis),
+            rho,
+            rseed,
+            NoteVersion::V3,
+        )
+        .into_option()
+        .expect("note")
+    }
+
+    /// A scanned registry output: received, with a nullifier, or recovered
+    /// with the outgoing viewing key, with none.
+    fn scanned(index: u32, note: Note, memo: Option<[u8; 512]>, received: bool) -> OrchardOutput {
+        OrchardOutput {
+            index,
+            note,
+            recipient: note.recipient(),
+            nf: received.then(|| note.nullifier(&fvk())),
+            position: u64::from(index),
+            scope: Scope::External,
+            memo,
+            is_sent: !received,
+            is_change: false,
+        }
+    }
+
+    /// A 512-byte claim memo for `name`, and a note whose rseed it binds.
+    fn bound_claim(name: &str) -> ([u8; 512], Note) {
+        let prev = [0u8; 32];
+        let text = format!("ZNS:claim:{name}:{}:none:{}", test_ua(), hex(&prev));
+        let mut raw = [0u8; 512];
+        raw[..text.len()].copy_from_slice(text.as_bytes());
+        let memo = Memo::from_bytes(&raw).expect("memo");
+        let bound = note_with_rseed(name_note_rseed(memo.fields().expect("fields"), &prev));
+        let parsed = NameNote::parse(&memo).expect("name note");
+        assert!(notes::binds(&memo, &parsed, &bound));
+        (raw, bound)
+    }
+
+    /// Applies one transaction's registry outputs as a batch at height 10,
+    /// after a birthday at height 1.
+    fn apply_outputs(conn: &Connection, outputs: Vec<OrchardOutput>) {
+        let tx = WalletTx {
+            txid: TxId::from_bytes([1; 32]),
+            height: BlockHeight::from_u32(10),
+            tx_index: 0,
+            sapling_outputs: vec![],
+            sapling_spends: vec![],
+            orchard_outputs: vec![],
+            orchard_spends: vec![],
+            ironwood_outputs: outputs,
+            ironwood_spends: vec![],
+            transparent_outputs: vec![],
+            transparent_spends: vec![],
+        };
+        let at = Cursor {
+            height: BlockHeight::from_u32(10),
+            hash: BlockHash([2; 32]),
+        };
+        apply_batch(conn, at, &[tx], Lineage::new(1), crate::NETWORK.network_type()).unwrap();
+    }
+
+    /// Builds a verified candidate the same way identification does.
+    #[allow(clippy::too_many_arguments)] // a fixture; grouping the args hides the shape
+    fn candidate<'a>(
+        memos: &'a [Memo],
+        i: usize,
+        _tx_index: u32,
+        action_index: usize,
+        txid: [u8; 32],
+        action: &str,
+        name: &str,
+        prev: [u8; 32],
+    ) -> Candidate<'a> {
+        let stored = &memos[i];
+        let note = NameNote::parse(stored).expect("parsed");
+        assert_eq!(note.action().as_str(), action);
+        assert_eq!(note.name().as_str(), name);
+        assert_eq!(note.prev().unwrap_or(PrevCmx::ZERO).as_bytes(), &prev);
+        let memo_bytes = stored.text().expect("memo is utf-8").as_bytes();
+        let rseed = name_note_rseed(stored.fields().expect("fields"), &prev);
+        let bound = note_with_rseed(rseed);
+        assert!(notes::binds(stored, &note, &bound));
+
+        Candidate {
+            action_index,
+            txid,
+            memo: memo_bytes,
+            note,
+            cand_cmx: ExtractedNoteCommitment::from(bound.commitment()).to_bytes(),
+            nf: bound.nullifier(&fvk()),
+        }
+    }
+
+    fn tx_law_for(
+        txid: [u8; 32],
+        height: u32,
+        adoptions: Vec<Adoption>,
+        retirements: Vec<Retirement>,
+        name_notes: usize,
+    ) -> TxLaw {
+        let claim_successor = name_notes == 1 && !adoptions.is_empty();
+        TxLaw {
+            txid,
+            tx_index: 0,
+            height,
+            facts: TxAnchorFacts {
+                adoptions,
+                retirements,
+                name_notes,
+                claim_successor,
+            },
+        }
+    }
+
+    fn count(conn: &Connection, sql: &str) -> i64 {
+        conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    fn db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA_SQL).unwrap();
+        conn
+    }
+
+    #[test]
+    fn backed_claim_binds_the_name() {
+        let conn = db();
+        let tx = conn.unchecked_transaction().unwrap();
+
+        let memos = vec![memo_for("claim", "alice", &[0u8; 32])];
+        let candidates = vec![candidate(
+            &memos, 0, 0, 0, [1; 32], "claim", "alice", [0u8; 32],
+        )];
+        let seeded = seeded_lineage(&[1]);
+        let law = tx_law_for(
+            [1; 32],
+            100,
+            vec![Adoption { nf: nf(200) }],
+            vec![Retirement { nf: nf(1) }],
+            1,
+        );
+        let mut live_names: HashSet<TipNf> = HashSet::new();
+
+        assert!(apply_transaction(&tx, &candidates, &law, &seeded, &mut live_names).unwrap());
+
+        assert_eq!(count(&tx, "SELECT COUNT(*) FROM names"), 1);
+        assert_eq!(count(&tx, "SELECT COUNT(*) FROM name_events"), 1);
+    }
+
+    /// A second claim for a name that already has a live record does not
+    /// replace that record.
+    #[test]
+    fn a_second_claim_leaves_the_first_name_in_place() {
+        let conn = db();
+        let tx = conn.unchecked_transaction().unwrap();
+
+        let memos = vec![memo_for("claim", "alice", &[0u8; 32])];
+        let first = vec![candidate(
+            &memos, 0, 0, 0, [1; 32], "claim", "alice", [0u8; 32],
+        )];
+        let mut lineage = seeded_lineage(&[1]);
+        let first_law = tx_law_for(
+            [1; 32],
+            100,
+            vec![Adoption { nf: nf(200) }],
+            vec![Retirement { nf: nf(1) }],
+            1,
+        );
+        let mut live_names: HashSet<TipNf> = HashSet::new();
+        assert!(apply_transaction(&tx, &first, &first_law, &lineage, &mut live_names).unwrap());
+        lineage.step_tx(100, &first_law.facts);
+
+        let second_memo = vec![memo_for("claim", "alice", &[0u8; 32])];
+        let second = vec![candidate(
+            &second_memo,
+            0,
+            0,
+            0,
+            [2; 32],
+            "claim",
+            "alice",
+            [0u8; 32],
+        )];
+        let mut second_law = tx_law_for(
+            [2; 32],
+            101,
+            vec![Adoption { nf: nf(201) }],
+            vec![Retirement { nf: nf(200) }],
+            1,
+        );
+        // The name is already live, so the successor stays out. The anchor
+        // it spent still retires.
+        let seated =
+            apply_transaction(&tx, &second, &second_law, &lineage, &mut live_names).unwrap();
+        assert!(!seated);
+        second_law.facts.claim_successor = seated;
+        lineage.step_tx(101, &second_law.facts);
+        assert!(!lineage.contains(&nf(201)));
+        assert!(!lineage.contains(&nf(200)));
+
+        assert_eq!(count(&tx, "SELECT COUNT(*) FROM names"), 1);
+        assert_eq!(count(&tx, "SELECT COUNT(*) FROM name_events"), 1);
+        let height: i64 = tx
+            .query_row("SELECT height FROM names WHERE name = 'alice'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(height, 100);
+    }
+
+    /// A release earlier in the block frees the name for a later claim,
+    /// as the mint's `accept_release` then `accept_claim` do.
+    #[test]
+    fn a_later_claim_in_the_block_follows_the_release() {
+        let conn = db();
+        let tx = conn.unchecked_transaction().unwrap();
+        conn.execute(
+            "INSERT INTO names (name, height, action, ua, expires_at, prev, cmx, nullifier, txid, tx_index, action_index, memo)
+             VALUES ('alice', 100, 'claim', 'u', 'none', x'00', x'0202020202020202020202020202020202020202020202020202020202020202', ?1, x'06', 0, 0, x'07')",
+            params![vec![0x5a_u8; 32]],
+        )
+        .unwrap();
+        let memos = vec![
+            memo_for("release", "alice", &[0x02; 32]),
+            memo_for("claim", "alice", &[0u8; 32]),
+        ];
+        let candidates = vec![
+            candidate(&memos, 0, 0, 0, [3; 32], "release", "alice", [0x02; 32]),
+            candidate(&memos, 1, 1, 0, [1; 32], "claim", "alice", [0u8; 32]),
+        ];
+        let seeded = seeded_lineage(&[1]);
+        let mut live_names: HashSet<TipNf> = HashSet::from([TipNf::from_bytes(&[0x5a; 32])]);
+
+        let release = tx_law_for(
+            [3; 32],
+            200,
+            vec![],
+            vec![Retirement {
+                nf: AnchorNf::from_bytes(&[0x5a; 32]),
+            }],
+            1,
+        );
+        apply_transaction(&tx, &candidates, &release, &seeded, &mut live_names).unwrap();
+
+        let mut claim = tx_law_for(
+            [1; 32],
+            200,
+            vec![Adoption { nf: nf(200) }],
+            vec![Retirement { nf: nf(1) }],
+            1,
+        );
+        claim.tx_index = 1;
+        assert!(apply_transaction(&tx, &candidates, &claim, &seeded, &mut live_names).unwrap());
+        assert_eq!(count(&tx, "SELECT COUNT(*) FROM names"), 1);
+    }
+
+    /// An update that also spends a live anchor is admitted: spending the
+    /// name's tip is the proof the mint made it.
+    #[test]
+    fn an_update_that_also_spends_an_anchor_is_admitted() {
+        let conn = db();
+        let tx = conn.unchecked_transaction().unwrap();
+        let (lineage, mut live_names, tip, cmx) = claim_alice(&tx);
+
+        let memos = vec![memo_for("update", "alice", &cmx)];
+        let update = vec![candidate(&memos, 0, 0, 0, [3; 32], "update", "alice", cmx)];
+        // The tip, and the live anchor the claim seated.
+        let law = tx_law_for(
+            [3; 32],
+            101,
+            vec![],
+            vec![
+                Retirement {
+                    nf: AnchorNf::from_bytes(&tip),
+                },
+                Retirement { nf: nf(200) },
+            ],
+            1,
+        );
+        assert!(lineage.spends_live_anchor(&law.facts));
+        apply_transaction(&tx, &update, &law, &lineage, &mut live_names).unwrap();
+
+        // The update is admitted and becomes alice's binding.
+        assert_eq!(
+            count(
+                &tx,
+                "SELECT COUNT(*) FROM names WHERE name = 'alice' AND action = 'update'"
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                &tx,
+                "SELECT COUNT(*) FROM name_events WHERE action = 'update'"
+            ),
+            1
+        );
+    }
+
+    /// A list spends the live tip and leaves the name listed.
+    #[test]
+    fn a_list_keeps_the_name() {
+        let conn = db();
+        let tx = conn.unchecked_transaction().unwrap();
+        let (mut lineage, mut live_names, tip, cmx) = claim_alice(&tx);
+
+        let memos = vec![list_memo("alice", &cmx)];
+        let list = vec![candidate(&memos, 0, 0, 0, [3; 32], "list", "alice", cmx)];
+        let law = tx_law_for(
+            [3; 32],
+            101,
+            vec![],
+            vec![Retirement {
+                nf: AnchorNf::from_bytes(&tip),
+            }],
+            1,
+        );
+        apply_transaction(&tx, &list, &law, &lineage, &mut live_names).unwrap();
+        lineage.step_tx(101, &law.facts);
+
+        assert_eq!(count(&tx, "SELECT COUNT(*) FROM names"), 1);
+        let action: String = tx
+            .query_row("SELECT action FROM names WHERE name = 'alice'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(action, "list");
+        assert_eq!(live_names.len(), 1);
+    }
+
+    /// A sale spends the live tip and the buyer's address becomes the record.
+    #[test]
+    fn a_sale_rebinds_the_name() {
+        let conn = db();
+        let tx = conn.unchecked_transaction().unwrap();
+        let (lineage, mut live_names, tip, cmx) = claim_alice(&tx);
+
+        let memos = vec![sale_memo("alice", "u1buyer", &cmx)];
+        let sale = vec![candidate(&memos, 0, 0, 0, [4; 32], "sale", "alice", cmx)];
+        let law = tx_law_for(
+            [4; 32],
+            101,
+            vec![],
+            vec![Retirement {
+                nf: AnchorNf::from_bytes(&tip),
+            }],
+            1,
+        );
+        apply_transaction(&tx, &sale, &law, &lineage, &mut live_names).unwrap();
+
+        assert_eq!(count(&tx, "SELECT COUNT(*) FROM names"), 1);
+        let (action, ua): (String, String) = tx
+            .query_row(
+                "SELECT action, ua FROM names WHERE name = 'alice'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(action, "sale");
+        assert_eq!(ua, "u1buyer");
+    }
+
+    /// A listed name is still live after the tip table is rebuilt.
+    #[test]
+    fn a_restart_restores_a_listed_name() {
+        let conn = db();
+        let prev = [0xab; 32];
+        let memo = list_memo("alice", &prev);
+        let text = memo.text().unwrap();
+        conn.execute(
+            "INSERT INTO name_events (name, height, action, ua, expires_at, prev, cmx, nullifier, txid, tx_index, action_index, memo)
+             VALUES ('alice', 90, 'list', ?1, 'none', ?2, x'04', x'5a', x'06', 0, 0, ?3)",
+            params![test_ua(), prev.as_slice(), text.as_bytes()],
+        )
+        .unwrap();
+
+        let tx = conn.unchecked_transaction().unwrap();
+        rebuild_name_tip(&tx, "alice").unwrap();
+        let action: String = tx
+            .query_row("SELECT action FROM names WHERE name = 'alice'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(action, "list");
+    }
+
+    /// Admits a claim for `alice` and returns the live tip and its cmx.
+    fn claim_alice(tx: &Transaction<'_>) -> (Lineage, HashSet<TipNf>, [u8; 32], [u8; 32]) {
+        let memos = vec![memo_for("claim", "alice", &[0u8; 32])];
+        let claim = vec![candidate(
+            &memos, 0, 0, 0, [1; 32], "claim", "alice", [0u8; 32],
+        )];
+        let mut lineage = seeded_lineage(&[1]);
+        let law = tx_law_for(
+            [1; 32],
+            100,
+            vec![Adoption { nf: nf(200) }],
+            vec![Retirement { nf: nf(1) }],
+            1,
+        );
+        let mut live_names = HashSet::new();
+        assert!(apply_transaction(tx, &claim, &law, &lineage, &mut live_names).unwrap());
+        lineage.step_tx(100, &law.facts);
+        let tip: Vec<u8> = tx
+            .query_row(
+                "SELECT nullifier FROM names WHERE name = 'alice'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let cmx: Vec<u8> = tx
+            .query_row("SELECT cmx FROM names WHERE name = 'alice'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        (
+            lineage,
+            live_names,
+            tip.try_into().unwrap(),
+            cmx.try_into().unwrap(),
+        )
+    }
+
+    /// A claim that creates no new anchor does not bind, even though it
+    /// spends a live anchor.
+    #[test]
+    fn a_claim_that_creates_no_anchor_does_not_bind() {
+        let conn = db();
+        let tx = conn.unchecked_transaction().unwrap();
+
+        let memos = vec![memo_for("claim", "alice", &[0u8; 32])];
+        let candidates = vec![candidate(
+            &memos, 0, 0, 0, [1; 32], "claim", "alice", [0u8; 32],
+        )];
+        let seeded = seeded_lineage(&[1]);
+        let law = TxLaw {
+            txid: [1; 32],
+            tx_index: 0,
+            height: 100,
+            facts: TxAnchorFacts {
+                adoptions: vec![],
+                retirements: vec![Retirement { nf: nf(1) }],
+                name_notes: 1,
+                claim_successor: false,
+            },
+        };
+        let mut live_names: HashSet<TipNf> = HashSet::new();
+
+        assert!(!apply_transaction(&tx, &candidates, &law, &seeded, &mut live_names).unwrap());
+
+        assert_eq!(count(&tx, "SELECT COUNT(*) FROM names"), 0);
+        assert_eq!(count(&tx, "SELECT COUNT(*) FROM name_events"), 0);
+    }
+
+    /// A released name's claim event is still in the log. Replaying that
+    /// claim (a birthday rescan, the name free again) must not abort and
+    /// must not put the name back.
+    #[test]
+    fn replaying_a_recorded_claim_leaves_a_free_name_free() {
+        let conn = db();
+        let tx = conn.unchecked_transaction().unwrap();
+
+        tx.execute(
+            "INSERT INTO name_events (name, height, action, ua, expires_at, prev, cmx, nullifier, txid, tx_index, action_index, memo)
+             VALUES ('alice', 100, 'claim', 'u', 'none', x'00', x'04', x'05', ?1, 0, 0, x'07')",
+            params![vec![1_u8; 32]],
+        )
+        .unwrap();
+
+        let memos = vec![memo_for("claim", "alice", &[0u8; 32])];
+        let candidates = vec![candidate(
+            &memos, 0, 0, 0, [1; 32], "claim", "alice", [0u8; 32],
+        )];
+        let seeded = seeded_lineage(&[1]);
+        let law = tx_law_for(
+            [1; 32],
+            100,
+            vec![Adoption { nf: nf(200) }],
+            vec![Retirement { nf: nf(1) }],
+            1,
+        );
+        let mut live_names = HashSet::new();
+
+        apply_transaction(&tx, &candidates, &law, &seeded, &mut live_names).unwrap();
+
+        assert!(live_names.is_empty());
+        assert_eq!(count(&tx, "SELECT COUNT(*) FROM names"), 0);
+        assert_eq!(count(&tx, "SELECT COUNT(*) FROM name_events"), 1);
+    }
+
+    /// The mint's builder spends the anchor in one action and puts the name
+    /// note in another, with fee inputs between them. The claim still binds
+    /// the name: it spent a live anchor, and has one successor.
+    #[test]
+    fn claim_binds_when_the_anchor_spend_is_a_different_action() {
+        let conn = db();
+        let tx = conn.unchecked_transaction().unwrap();
+
+        let memos = vec![memo_for("claim", "julian", &[0u8; 32])];
+        let candidates = vec![candidate(
+            &memos, 0, 0, 0, [2; 32], "claim", "julian", [0u8; 32],
+        )];
+        let seeded = seeded_lineage(&[1]);
+        let law = tx_law_for(
+            [2; 32],
+            100,
+            vec![Adoption { nf: nf(200) }],
+            vec![Retirement { nf: nf(1) }, Retirement { nf: nf(9) }],
+            1,
+        );
+        let mut live_names = HashSet::new();
+
+        assert!(apply_transaction(&tx, &candidates, &law, &seeded, &mut live_names).unwrap());
+
+        assert_eq!(count(&tx, "SELECT COUNT(*) FROM names"), 1);
+        assert_eq!(
+            tx.query_row("SELECT name FROM names", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "julian"
+        );
+    }
+
+    #[test]
+    fn unbacked_claim_is_rejected_without_state_change() {
+        let conn = db();
+        let tx = conn.unchecked_transaction().unwrap();
+
+        let memos = vec![memo_for("claim", "alice", &[0u8; 32])];
+        let candidates = vec![candidate(
+            &memos, 0, 0, 0, [1; 32], "claim", "alice", [0u8; 32],
+        )];
+        let seeded = seeded_lineage(&[1]);
+        let law = tx_law_for(
+            [1; 32],
+            100,
+            vec![],
+            vec![Retirement {
+                nf: AnchorNf::from_bytes(&[9; 32]),
+            }],
+            1,
+        );
+        let mut live_names = HashSet::new();
+
+        assert!(!apply_transaction(&tx, &candidates, &law, &seeded, &mut live_names).unwrap());
+
+        assert_eq!(count(&tx, "SELECT COUNT(*) FROM names"), 0);
+    }
+
+    /// Review finding 1, the flagged shape: a claim whose transaction spends
+    /// another name's live tip. The claim is rejected and that name keeps
+    /// its binding.
+    #[test]
+    fn claim_spending_a_live_name_tip_keeps_that_binding() {
+        let conn = db();
+        let tx = conn.unchecked_transaction().unwrap();
+
+        // "z" is live, its tip nullifier is 0x5a…
+        conn.execute(
+            "INSERT INTO names (name, height, action, ua, expires_at, prev, cmx, nullifier, txid, tx_index, action_index, memo)
+             VALUES ('z', 90, 'claim', 'u', 'none', x'00', x'0202020202020202020202020202020202020202020202020202020202020202', ?1, x'06', 0, 0, x'07')",
+            params![vec![0x5a_u8; 32]],
+        )
+        .unwrap();
+
+        let memos = vec![memo_for("claim", "a", &[0u8; 32])];
+        let candidates = vec![candidate(&memos, 0, 0, 0, [1; 32], "claim", "a", [0u8; 32])];
+        let seeded = seeded_lineage(&[1]);
+        let law = tx_law_for(
+            [1; 32],
+            100,
+            vec![],
+            vec![Retirement {
+                nf: AnchorNf::from_bytes(&[0x5a; 32]),
+            }],
+            1,
+        );
+        let mut live_names: HashSet<TipNf> = HashSet::from([TipNf::from_bytes(&[0x5a; 32])]);
+
+        assert!(!apply_transaction(&tx, &candidates, &law, &seeded, &mut live_names).unwrap());
+
+        // The claim did not land, and z keeps its binding.
+        assert_eq!(count(&tx, "SELECT COUNT(*) FROM names WHERE name = 'z'"), 1);
+        assert_eq!(count(&tx, "SELECT COUNT(*) FROM names"), 1);
+    }
+
+    /// The update-then-release shape in canonical order: the update lands,
+    /// and a release naming the stale predecessor is not admitted, so the
+    /// update stays the binding.
+    #[test]
+    fn update_then_stale_release_keeps_the_update() {
+        let conn = db();
+        let tx = conn.unchecked_transaction().unwrap();
+
+        // "z" is live with tip nullifier 0x5a and cmx 0x02.
+        conn.execute(
+            "INSERT INTO names (name, height, action, ua, expires_at, prev, cmx, nullifier, txid, tx_index, action_index, memo)
+             VALUES ('z', 90, 'claim', 'u', 'none', x'00', x'0202020202020202020202020202020202020202020202020202020202020202', ?1, x'06', 0, 0, x'07')",
+            params![vec![0x5a_u8; 32]],
+        )
+        .unwrap();
+
+        // tx 1: the update consumes the tip. tx 2: the release consumes the
+        // update's tip but discloses the stale predecessor.
+        let memos = vec![
+            memo_for("update", "z", &[0x02; 32]),
+            memo_for("release", "z", &[0x02; 32]),
+        ];
+        let update = candidate(&memos, 0, 0, 0, [1; 32], "update", "z", [0x02; 32]);
+        let release = candidate(&memos, 1, 0, 0, [2; 32], "release", "z", [0x02; 32]);
+        let nullifier_u = TipNf::from_scan(update.nf);
+
+        let seeded = seeded_lineage(&[1]);
+        let update_law = tx_law_for(
+            [1; 32],
+            100,
+            vec![],
+            vec![Retirement {
+                nf: AnchorNf::from_bytes(&[0x5a; 32]),
+            }],
+            1,
+        );
+        let release_law = tx_law_for(
+            [2; 32],
+            100,
+            vec![],
+            vec![Retirement {
+                nf: AnchorNf::from_bytes(nullifier_u.as_bytes()),
+            }],
+            1,
+        );
+
+        let mut live_names: HashSet<TipNf> = HashSet::from([TipNf::from_bytes(&[0x5a; 32])]);
+
+        let candidates = vec![update, release];
+        apply_transaction(&tx, &candidates, &update_law, &seeded, &mut live_names).unwrap();
+        apply_transaction(&tx, &candidates, &release_law, &seeded, &mut live_names).unwrap();
+
+        // The update admitted; the stale release did not.
+        assert_eq!(
+            count(
+                &tx,
+                "SELECT COUNT(*) FROM names WHERE name = 'z' AND action = 'update'"
+            ),
+            1
+        );
+        assert_eq!(count(&tx, "SELECT COUNT(*) FROM name_events"), 1);
+    }
+
+    /// The mint spends the live tip in one action and writes the release
+    /// note in another. `accept_release` still ends the binding: the tip
+    /// nullifier is among the transaction's spends, and the predecessor matches.
+    #[test]
+    fn release_binds_when_the_tip_spend_is_a_different_action() {
+        let conn = db();
+        let tx = conn.unchecked_transaction().unwrap();
+
+        conn.execute(
+            "INSERT INTO names (name, height, action, ua, expires_at, prev, cmx, nullifier, txid, tx_index, action_index, memo)
+             VALUES ('jesuschrist', 90, 'claim', 'u', 'none', x'00', x'0202020202020202020202020202020202020202020202020202020202020202', ?1, x'06', 0, 0, x'07')",
+            params![vec![0x5a_u8; 32]],
+        )
+        .unwrap();
+
+        let memos = vec![memo_for("release", "jesuschrist", &[0x02; 32])];
+        let candidates = vec![candidate(
+            &memos,
+            0,
+            0,
+            0,
+            [3; 32],
+            "release",
+            "jesuschrist",
+            [0x02; 32],
+        )];
+        let seeded = seeded_lineage(&[1]);
+        let law = tx_law_for(
+            [3; 32],
+            100,
+            vec![],
+            vec![
+                Retirement {
+                    nf: AnchorNf::from_bytes(&[0x5a; 32]),
+                },
+                Retirement { nf: nf(9) },
+            ],
+            1,
+        );
+        let mut live_names: HashSet<TipNf> = HashSet::from([TipNf::from_bytes(&[0x5a; 32])]);
+
+        apply_transaction(&tx, &candidates, &law, &seeded, &mut live_names).unwrap();
+
+        assert_eq!(count(&tx, "SELECT COUNT(*) FROM names"), 0);
+        assert_eq!(
+            tx.query_row(
+                "SELECT action FROM name_events WHERE name = 'jesuschrist' ORDER BY height DESC LIMIT 1",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap(),
+            "release"
+        );
+    }
+
+    /// A transaction with two candidates admits nothing, and the live name
+    /// it spent keeps its binding.
+    #[test]
+    fn multi_candidate_tx_admits_nothing() {
+        let conn = db();
+        let tx = conn.unchecked_transaction().unwrap();
+
+        conn.execute(
+            "INSERT INTO names (name, height, action, ua, expires_at, prev, cmx, nullifier, txid, tx_index, action_index, memo)
+             VALUES ('z', 90, 'claim', 'u', 'none', x'00', x'0202020202020202020202020202020202020202020202020202020202020202', ?1, x'06', 0, 0, x'07')",
+            params![vec![0x5a_u8; 32]],
+        )
+        .unwrap();
+
+        let memos = vec![
+            memo_for("claim", "a", &[0u8; 32]),
+            memo_for("claim", "b", &[0u8; 32]),
+        ];
+        let candidates = vec![
+            candidate(&memos, 0, 0, 0, [1; 32], "claim", "a", [0u8; 32]),
+            candidate(&memos, 1, 0, 1, [1; 32], "claim", "b", [0u8; 32]),
+        ];
+        let seeded = seeded_lineage(&[1]);
+        let law = tx_law_for(
+            [1; 32],
+            100,
+            vec![],
+            vec![Retirement {
+                nf: AnchorNf::from_bytes(&[0x5a; 32]),
+            }],
+            2, // two candidates: nothing is admitted
+        );
+        let mut live_names: HashSet<TipNf> = HashSet::from([TipNf::from_bytes(&[0x5a; 32])]);
+
+        apply_transaction(&tx, &candidates, &law, &seeded, &mut live_names).unwrap();
+
+        // Neither claim lands, and z keeps its binding.
+        assert_eq!(count(&tx, "SELECT COUNT(*) FROM names WHERE name = 'z'"), 1);
+        assert_eq!(count(&tx, "SELECT COUNT(*) FROM names"), 1);
+        assert_eq!(count(&tx, "SELECT COUNT(*) FROM name_events"), 0);
+    }
+
+    /// A candidate-free transaction that spends a live tip admits nothing:
+    /// the name keeps its last binding.
+    #[test]
+    fn candidate_free_tx_spending_a_live_tip_keeps_the_binding() {
+        let conn = db();
+        let tx = conn.unchecked_transaction().unwrap();
+
+        conn.execute(
+            "INSERT INTO names (name, height, action, ua, expires_at, prev, cmx, nullifier, txid, tx_index, action_index, memo)
+             VALUES ('z', 90, 'claim', 'u', 'none', x'00', x'0202020202020202020202020202020202020202020202020202020202020202', ?1, x'06', 0, 0, x'07')",
+            params![vec![0x5a_u8; 32]],
+        )
+        .unwrap();
+
+        // No candidates at all: a spend-only transaction.
+        let seeded = seeded_lineage(&[1]);
+        let law = tx_law_for(
+            [7; 32],
+            100,
+            vec![],
+            vec![Retirement {
+                nf: AnchorNf::from_bytes(&[0x5a; 32]),
+            }],
+            0,
+        );
+        let mut live_names: HashSet<TipNf> = HashSet::from([TipNf::from_bytes(&[0x5a; 32])]);
+
+        let candidates: Vec<Candidate> = vec![];
+        apply_transaction(&tx, &candidates, &law, &seeded, &mut live_names).unwrap();
+
+        assert_eq!(count(&tx, "SELECT COUNT(*) FROM names WHERE name = 'z'"), 1);
+    }
+
+    /// Issue #61: the mint owns the term and liveness clocks (§4.5). Its
+    /// tracker decides at acceptance whether an update renews or frees
+    /// the name, so the resolver indexes the transition the mint accepted
+    /// — a mint-authorized update that clears the predecessor and spend
+    /// gates renews the binding even when the predecessor's recorded term
+    /// is long past, and the two ledgers cannot disagree about the tip.
+    #[test]
+    fn an_update_past_the_predecessors_recorded_term_still_renews() {
+        let conn = db();
+        let tx = conn.unchecked_transaction().unwrap();
+
+        conn.execute(
+            "INSERT INTO names (name, height, action, ua, expires_at, prev, cmx, nullifier, txid, tx_index, action_index, memo)
+             VALUES ('z', 90, 'claim', 'u', '1000', x'00', x'0202020202020202020202020202020202020202020202020202020202020202', ?1, x'06', 0, 0, x'07')",
+            params![vec![0x5a_u8; 32]],
+        )
+        .unwrap();
+
+        let memos = vec![memo_for("update", "z", &[0x02; 32])];
+        let update = candidate(&memos, 0, 0, 0, [1; 32], "update", "z", [0x02; 32]);
+        let seeded = seeded_lineage(&[1]);
+        let law = tx_law_for(
+            [1; 32],
+            100,
+            vec![],
+            vec![Retirement {
+                nf: AnchorNf::from_bytes(&[0x5a; 32]),
+            }],
+            1,
+        );
+        let mut live_names: HashSet<TipNf> = HashSet::from([TipNf::from_bytes(&[0x5a; 32])]);
+
+        apply_transaction(&tx, &[update], &law, &seeded, &mut live_names).unwrap();
+
+        let action: String = tx
+            .query_row("SELECT action FROM names WHERE name = 'z'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(action, "update", "the mint accepted the renewal");
+    }
+
+    /// After the birthday block and outside an admitted claim, nothing is
+    /// stored: not a received zero-value note, a payment, or a note this
+    /// account sent.
+    #[test]
+    fn a_batch_skips_a_note_outside_the_birthday_block_and_a_payment() {
+        let conn = db();
+        apply_outputs(
+            &conn,
+            vec![
+                scanned(0, test_note(), None, true),
+                scanned(1, note(1, [4u8; 32]), None, true),
+                scanned(2, test_note(), None, false),
+            ],
+        );
+
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM names"), 0);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM anchor_facts"), 0);
+    }
+
+    /// An output recovered with the registry's outgoing viewing key has no
+    /// nullifier, so it is not a candidate even with a binding Name Note
+    /// memo: the batch applies and admits nothing.
+    #[test]
+    fn a_recovered_outgoing_name_note_is_not_a_candidate() {
+        let conn = db();
+        let (memo, note) = bound_claim("alice");
+        apply_outputs(&conn, vec![scanned(0, note, Some(memo), false)]);
+
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM names"), 0);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM name_events"), 0);
+    }
+
+    /// A lineage whose birthday block holds the anchors `anchors`.
+    fn seeded_lineage(anchors: &[u8]) -> Lineage {
+        let mut lineage = Lineage::new(0);
+        lineage.step_tx(
+            0,
+            &TxAnchorFacts {
+                adoptions: anchors
+                    .iter()
+                    .map(|seed| Adoption { nf: nf(*seed) })
+                    .collect(),
+                ..TxAnchorFacts::default()
+            },
+        );
+        lineage
+    }
+}

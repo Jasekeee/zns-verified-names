@@ -1,0 +1,41 @@
+[package]
+name = "zns-verifier"
+description = "Wallet-side verifier for Zcash Names: rebuilds the name registry from the chain with the published registry viewing key and refuses answers the chain does not back."
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "zns-verifier"
+path = "src/main.rs"
+
+[[bin]]
+name = "mock-resolver"
+path = "src/bin/mock_resolver.rs"
+
+[dependencies]
+# Same versions as zns-resolver b5a1ccb (vendored registry engine).
+seer-sync = { version = "0.10", default-features = false }
+zns-verify = "0.4.0"
+zcash_address = "0.15"
+orchard = { version = "0.17", default-features = false, features = ["std"] }
+zcash_protocol = { version = "0.12", default-features = false, features = ["std"] }
+zcash_primitives = { version = "0.32", default-features = false }
+rusqlite = { version = "0.32", features = ["bundled"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+clap = { version = "4", features = ["derive"] }
+hex = "0.4"
+
+[dev-dependencies]
+tempfile = "3"

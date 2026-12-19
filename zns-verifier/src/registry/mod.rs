@@ -1,0 +1,80 @@
+// Vendored from zcashme/zns-resolver @ b5a1ccb78eafe4c3b360f98611906d128496bc08
+// (src/registry.rs, license "MIT OR Apache-2.0" per its Cargo.toml).
+// Local changes are marked "zns-verifier:"; see VENDORED.md.
+
+//! ZNS name index in SQLite (single-connection architecture).
+
+use std::sync::{Arc, Mutex};
+
+use rusqlite::Connection;
+use zcash_protocol::consensus::Network;
+use zns_verify::Action;
+
+mod anchor_lineage;
+pub(crate) mod core;
+mod nf;
+mod notes;
+pub(crate) mod storage;
+
+// ── Db handle ───────────────────────────────────────────────────────────────
+
+/// Cheap-clone handle to the ZNS database.
+/// Cloning shares the same locked connection.
+#[derive(Clone)]
+pub(crate) struct Db(Arc<Mutex<Connection>>);
+
+impl Db {
+    pub(crate) fn open(
+        network: Network,
+        ufvk: &str,
+        birthday: u32,
+        db_path: &str,
+    ) -> rusqlite::Result<Self> {
+        let conn = Connection::open(db_path)?;
+        storage::install_schema(&conn)?;
+        // zns-verifier: network is a runtime argument.
+        let net_str = match network {
+            Network::MainNetwork => "main",
+            Network::TestNetwork => "test",
+        };
+        core::install_registry_config(&conn, ufvk, net_str, birthday)?;
+        Ok(Self(Arc::new(Mutex::new(conn))))
+    }
+
+    /// Recovers the connection when a previous holder panicked.
+    pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.0.lock().unwrap_or_else(|poisoned| {
+            tracing::error!("registry database lock was poisoned; recovering the connection");
+            self.0.clear_poison();
+            poisoned.into_inner()
+        })
+    }
+}
+
+// ── types ─────────────────────────────────────────────────────────────────────
+
+/// Current registration: a name's live tip (absent from `names` if released).
+#[derive(Debug, Clone)]
+pub(crate) struct Registration {
+    pub(crate) name: String,
+    pub(crate) ua: String,
+    /// Canonical memo field: `"none"` or decimal Unix seconds.
+    pub(crate) expires_at: String,
+    pub(crate) txid: [u8; 32],
+    pub(crate) height: u32,
+    pub(crate) last_action: Action,
+}
+
+/// One verified lifecycle row from `name_events` (event log + per-name chain).
+#[derive(Debug, Clone)]
+pub(crate) struct Event {
+    pub(crate) id: i64,
+    pub(crate) name: String,
+    pub(crate) action: Action,
+    pub(crate) ua: String,
+    /// Canonical memo field: `"none"` or decimal Unix seconds.
+    pub(crate) expires_at: String,
+    pub(crate) txid: [u8; 32],
+    pub(crate) height: u32,
+    pub(crate) action_index: usize,
+}

@@ -1,0 +1,200 @@
+//! Offline scenario tests: a chain-derived registry (fixture rows) against the
+//! mock resolver in every mode. No network access.
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use crate::audit::{audit, compare, EntryStatus};
+use crate::local::{LocalRegistry, Record};
+use crate::mock::{serve, MockState, Mode};
+use crate::networks::TESTNET;
+use crate::remote::RemoteResolver;
+use crate::resolve::{resolve, ResolveError};
+
+const HEIGHT: u32 = 4_762_740;
+
+/// Real testnet registrations (light.zcash.me/zns-testnet, 2026-12-19).
+fn fixture() -> Vec<Record> {
+    vec![
+        Record {
+            name: "almatymeetup".into(),
+            address: "utest1ht8rwfa5jrac5j3yth40n64wlfhm45xnyxhnfgtxv2a6cz2yd3k0cpsupj83qael3zhm7avqtjcrrxkcm378p6xfd5jqav2hzs9d67sc".into(),
+            txid: "97de0167b6a57471a73c8d2330143183e62cd6133d0a29d0d985ebcbb391042a".into(),
+            height: 4_756_701,
+            last_action: "claim".into(),
+            expires_at: "1829098142".into(),
+        },
+        Record {
+            name: "almatyvoter".into(),
+            address: "utest1ht8rwfa5jrac5j3yth40n64wlfhm45xnyxhnfgtxv2a6cz2yd3k0cpsupj83qael3zhm7avqtjcrrxkcm378p6xfd5jqav2hzs9d67sc".into(),
+            txid: "370fcf05e9994364aef3ea3cf0211c936d7cf41dd0d3c245731562773b23f449".into(),
+            height: 4_756_391,
+            last_action: "claim".into(),
+            expires_at: "1829090634".into(),
+        },
+        Record {
+            name: "astanavoter".into(),
+            address: "utest13f9c2252m6mjqc0yc4m4vhtrqupnp2edy9qj37crawasjnwyfumpajup7khnf6ycctqyhfd94vnfwwuht2l2g9hc03wr3l4d8gt3d6nx".into(),
+            txid: "8b9138c3f23641279ba4235ffbb61612237d25aa04933df5bd4daec45a099559".into(),
+            height: 4_756_439,
+            last_action: "claim".into(),
+            expires_at: "1829091686".into(),
+        },
+    ]
+}
+
+const OTHER_ADDR: &str = "utest13f9c2252m6mjqc0yc4m4vhtrqupnp2edy9qj37crawasjnwyfumpajup7khnf6ycctqyhfd94vnfwwuht2l2g9hc03wr3l4d8gt3d6nx";
+
+fn local(dir: &tempfile::TempDir) -> LocalRegistry {
+    LocalRegistry::with_records_for_test(TESTNET, &dir.path().join("r.sqlite"), &fixture(), HEIGHT)
+}
+
+async fn mock(mode: Mode, records: Vec<Record>) -> (RemoteResolver, tokio::task::JoinHandle<()>) {
+    let state = MockState {
+        records,
+        viewing_key: TESTNET.registry_ufvk.to_string(),
+        synced_height: u64::from(HEIGHT),
+        mode,
+    };
+    let (addr, h) = serve(state, SocketAddr::from(([127, 0, 0, 1], 0))).await.expect("bind");
+    (RemoteResolver::new(format!("http://{addr}"), Duration::from_secs(5)), h)
+}
+
+fn evil() -> Mode {
+    Mode::Evil { target: "almatymeetup".into(), evil_address: OTHER_ADDR.into() }
+}
+
+#[tokio::test]
+async fn local_registry_answers_without_any_resolver() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = resolve(&local(&dir), "AlmatyMeetup.zec", None).await.expect("verified");
+    assert_eq!(r.record.name, "almatymeetup");
+    assert_eq!(r.verified_at_height, HEIGHT);
+    assert_eq!(r.resolver_agrees, None);
+}
+
+#[tokio::test]
+async fn honest_resolver_agrees() {
+    let dir = tempfile::tempdir().unwrap();
+    let (remote, _h) = mock(Mode::Honest, fixture()).await;
+    let r = resolve(&local(&dir), "almatymeetup", Some(&remote)).await.expect("verified");
+    assert_eq!(r.resolver_agrees, Some(true));
+    let report = audit(&local(&tempfile::tempdir().unwrap()), &remote).await.unwrap();
+    assert!(report.is_clean());
+    assert_eq!(report.counts(), (3, 0, 0));
+}
+
+#[tokio::test]
+async fn evil_resolver_is_refused_and_flagged() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = local(&dir);
+    let (remote, _h) = mock(evil(), fixture()).await;
+    match resolve(&reg, "almatymeetup", Some(&remote)).await {
+        Err(ResolveError::ResolverDisagrees { fields, chain, resolver, .. }) => {
+            assert_eq!(fields, vec!["address"]);
+            assert_eq!(resolver.unwrap().address, OTHER_ADDR);
+            assert_ne!(chain.unwrap().address, OTHER_ADDR);
+        }
+        other => panic!("expected refusal, got {other:?}"),
+    }
+    // Names the attacker did not touch still verify.
+    assert!(resolve(&reg, "astanavoter", Some(&remote)).await.is_ok());
+    let report = audit(&reg, &remote).await.unwrap();
+    assert!(!report.is_clean());
+    assert_eq!(report.counts(), (2, 1, 0));
+}
+
+#[tokio::test]
+async fn wrong_registry_key_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (remote, _h) = mock(Mode::WrongKey, fixture()).await;
+    let err = resolve(&local(&dir), "almatymeetup", Some(&remote)).await.unwrap_err();
+    assert!(matches!(err, ResolveError::ResolverKeyMismatch { .. }));
+    let report = audit(&local(&tempfile::tempdir().unwrap()), &remote).await.unwrap();
+    assert!(!report.viewing_key_matches_pinned);
+    assert!(!report.is_clean());
+}
+
+#[tokio::test]
+async fn unreachable_resolver_does_not_block_the_chain_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (remote, _h) = mock(Mode::Down, fixture()).await;
+    let r = resolve(&local(&dir), "almatymeetup", Some(&remote)).await.expect("chain answer");
+    assert_eq!(r.resolver_agrees, None);
+}
+
+#[tokio::test]
+async fn resolver_inventing_a_name_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut served = fixture();
+    served.push(Record {
+        name: "fakebank".into(),
+        address: OTHER_ADDR.into(),
+        txid: "11".repeat(32),
+        height: HEIGHT - 10,
+        last_action: "claim".into(),
+        expires_at: "none".into(),
+    });
+    let (remote, _h) = mock(Mode::Honest, served).await;
+    let err = resolve(&local(&dir), "fakebank", Some(&remote)).await.unwrap_err();
+    assert!(matches!(err, ResolveError::ResolverDisagrees { ref fields, .. } if fields == &vec!["missing"]));
+}
+
+#[tokio::test]
+async fn resolver_hiding_a_name_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let served: Vec<Record> = fixture().into_iter().filter(|r| r.name != "astanavoter").collect();
+    let (remote, _h) = mock(Mode::Honest, served).await;
+    let err = resolve(&local(&dir), "astanavoter", Some(&remote)).await.unwrap_err();
+    assert!(matches!(err, ResolveError::ResolverDisagrees { .. }));
+}
+
+#[tokio::test]
+async fn unregistered_and_unsynced_are_refusals() {
+    let dir = tempfile::tempdir().unwrap();
+    let err = resolve(&local(&dir), "nobodyhere", None).await.unwrap_err();
+    assert!(matches!(err, ResolveError::NotRegistered { verified_at_height: HEIGHT, .. }));
+
+    let fresh = LocalRegistry::open(TESTNET, dir.path().join("fresh.sqlite")).unwrap();
+    let err = resolve(&fresh, "almatymeetup", None).await.unwrap_err();
+    assert!(matches!(err, ResolveError::NotSynced));
+
+    let err = resolve(&local(&tempfile::tempdir().unwrap()), "al-ice", None).await.unwrap_err();
+    assert!(matches!(err, ResolveError::InvalidName(_)));
+}
+
+#[test]
+fn records_newer_than_local_sync_are_pending_not_alarms() {
+    let chain: BTreeMap<String, Record> =
+        fixture().into_iter().map(|r| (r.name.clone(), r)).collect();
+    let mut served = chain.clone();
+    let mut fresh = served["almatymeetup"].clone();
+    fresh.address = OTHER_ADDR.into();
+    fresh.height = HEIGHT + 3;
+    fresh.last_action = "update".into();
+    served.insert(fresh.name.clone(), fresh);
+    let entries = compare(&chain, &served, HEIGHT);
+    let e = entries.iter().find(|e| e.name == "almatymeetup").unwrap();
+    assert!(matches!(e.status, EntryStatus::AheadOfLocalSync { .. }));
+    assert!(!e.status.is_alarm());
+}
+
+#[test]
+fn a_registry_file_for_another_network_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("r.sqlite");
+    drop(LocalRegistry::with_records_for_test(TESTNET, &path, &fixture(), HEIGHT));
+    assert!(LocalRegistry::open(crate::networks::MAINNET, &path).is_err());
+}
+
+#[test]
+fn pinned_keys_decode_for_their_networks() {
+    use zcash_protocol::consensus::Network;
+    for net in [crate::networks::MAINNET, TESTNET] {
+        let ufvk = seer_sync::UnifiedFullViewingKey::decode(&net.network, net.registry_ufvk)
+            .expect("pinned UFVK decodes");
+        assert!(ufvk.orchard().is_some(), "{} key has an Orchard component", net.name);
+        let _: Network = net.network;
+    }
+}

@@ -1,0 +1,305 @@
+//! The local, chain-derived name registry.
+//!
+//! Sync reads compact blocks and full transactions from lightwalletd through
+//! seer-sync, trial-decrypts outputs to the registry with the pinned registry
+//! UFVK, and admits Name Notes with the vendored zns-resolver engine. Nothing
+//! here asks a ZNS resolver anything.
+
+use std::error::Error as StdError;
+use std::path::Path;
+use std::time::Duration;
+
+use seer_sync::sync::chain;
+use seer_sync::sync::scan::WalletTx;
+use seer_sync::{Account, Cursor, Nullifiers};
+use serde::Serialize;
+use thiserror::Error;
+use zcash_protocol::consensus::{BlockHeight, Network, Parameters as _};
+use zcash_protocol::TxId;
+
+use crate::networks::ZnsNetwork;
+use crate::registry::{core, Db, Registration};
+
+/// Errors from the local registry.
+#[derive(Debug, Error)]
+pub enum LocalError {
+    /// SQLite failure, including a database built for another registry.
+    #[error("registry database: {0}")]
+    Db(#[from] rusqlite::Error),
+    /// No lightwalletd server answered.
+    #[error("no lightwalletd server is reachable: {0}")]
+    NoServer(String),
+    /// lightwalletd answered with an error.
+    #[error("lightwalletd: {0}")]
+    Chain(String),
+    /// The sync engine stopped with an error.
+    #[error("sync engine: {0}")]
+    Sync(String),
+    /// The sync did not reach the tip in time.
+    #[error("sync timed out at height {reached} (tip {tip})")]
+    Timeout {
+        /// Height reached.
+        reached: u32,
+        /// Tip that was targeted.
+        tip: u32,
+    },
+}
+
+/// A current registration, as the chain proves it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Record {
+    /// Registered name.
+    pub name: String,
+    /// Unified address the name is bound to.
+    pub address: String,
+    /// Transaction that wrote the current Name Note (explorer byte order).
+    pub txid: String,
+    /// Block height of that transaction.
+    pub height: u32,
+    /// Action of the current Name Note (`claim`, `update`, ...).
+    pub last_action: String,
+    /// `none` or a decimal Unix timestamp.
+    pub expires_at: String,
+}
+
+impl From<Registration> for Record {
+    fn from(r: Registration) -> Self {
+        Record {
+            name: r.name,
+            address: r.ua,
+            txid: TxId::from_bytes(r.txid).to_string(),
+            height: r.height,
+            last_action: r.last_action.as_str().to_string(),
+            expires_at: r.expires_at,
+        }
+    }
+}
+
+/// Result of one sync to the chain tip.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct SyncOutcome {
+    /// Height the registry was synced to before this run (None = fresh).
+    pub from: Option<u32>,
+    /// Height the registry is synced to now.
+    pub to: u32,
+    /// Chain tip reported by lightwalletd when the run started.
+    pub tip: u32,
+}
+
+/// The chain-derived registry for one ZNS deployment.
+pub struct LocalRegistry {
+    net: ZnsNetwork,
+    db: Db,
+}
+
+impl LocalRegistry {
+    /// Opens (or creates) the registry database at `path` for `net`.
+    ///
+    /// A database that was built with another viewing key or network is
+    /// refused, so a stale file cannot silently stand in for this registry.
+    pub fn open(net: ZnsNetwork, path: impl AsRef<Path>) -> Result<Self, LocalError> {
+        let path = path.as_ref().to_string_lossy().into_owned();
+        let db = Db::open(net.network, net.registry_ufvk, net.mint_birthday, &path)?;
+        Ok(Self { net, db })
+    }
+
+    /// The deployment this registry belongs to.
+    pub fn network(&self) -> ZnsNetwork {
+        self.net
+    }
+
+    /// Height the registry has been verified up to, if any.
+    pub fn synced_height(&self) -> Result<Option<u32>, LocalError> {
+        let conn = self.db.lock();
+        Ok(core::checkpoint(&conn)?.map(|c| u32::from(c.height)))
+    }
+
+    /// Syncs from the stored position (or the mint birthday) to the current
+    /// chain tip, then stops. `max_wait` bounds the whole run.
+    pub async fn sync_to_tip(&self, max_wait: Duration) -> Result<SyncOutcome, LocalError> {
+        let from = self.synced_height()?;
+        let mut client = chain::connect_auto(&self.net.network)
+            .await
+            .map_err(|e| LocalError::NoServer(e.to_string()))?;
+        let (tip, _) = client
+            .latest_block()
+            .await
+            .map_err(|e| LocalError::Chain(e.to_string()))?;
+        let tip = u32::from(tip);
+        drop(client);
+
+        if from.is_some_and(|h| h >= tip) {
+            return Ok(SyncOutcome { from, to: from.unwrap_or(tip), tip });
+        }
+
+        let network: Network = self.net.network;
+        let account = RegistryAccount { db: self.db.clone(), network };
+        let deadline = tokio::time::Instant::now() + max_wait;
+        let mut last_error = String::new();
+        // `run` polls forever once caught up and returns only on error (for
+        // example a lightwalletd stream cut mid-range). Like zns-resolver's
+        // main loop, restart it: it resumes from the stored checkpoint.
+        while tokio::time::Instant::now() < deadline {
+            let engine = seer_sync::run(self.net.registry_ufvk, &network, &account);
+            tokio::pin!(engine);
+            loop {
+                tokio::select! {
+                    result = &mut engine => {
+                        last_error = match result {
+                            Ok(()) => "engine stopped before the tip".to_string(),
+                            Err(e) => e.to_string(),
+                        };
+                        tracing::warn!(error = %last_error, "sync engine stopped; resuming from checkpoint");
+                        break;
+                    }
+                    _ = tokio::time::sleep(Duration::from_millis(500)) => {
+                        let reached = self.synced_height()?.unwrap_or(0);
+                        if reached >= tip {
+                            // Batches commit atomically, so stopping between them is safe.
+                            return Ok(SyncOutcome { from, to: reached, tip });
+                        }
+                        if tokio::time::Instant::now() >= deadline {
+                            return Err(LocalError::Timeout { reached, tip });
+                        }
+                    }
+                }
+            }
+            let reached = self.synced_height()?.unwrap_or(0);
+            if reached >= tip {
+                return Ok(SyncOutcome { from, to: reached, tip });
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        let reached = self.synced_height()?.unwrap_or(0);
+        if last_error.is_empty() {
+            Err(LocalError::Timeout { reached, tip })
+        } else {
+            Err(LocalError::Sync(format!("{last_error} (reached {reached}, tip {tip})")))
+        }
+    }
+
+    /// Every current registration, ordered by name.
+    pub fn all(&self) -> Result<Vec<Record>, LocalError> {
+        let conn = self.db.lock();
+        let mut v: Vec<Record> = core::all_registrations(&conn)?
+            .into_iter()
+            .map(Record::from)
+            .collect();
+        v.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(v)
+    }
+
+    /// The registration of an exact (already normalized) name.
+    pub fn get(&self, name: &str) -> Result<Option<Record>, LocalError> {
+        let conn = self.db.lock();
+        Ok(core::resolve_by_name(&conn, name)?.map(Record::from))
+    }
+
+    /// Names currently bound to a unified address (reverse lookup).
+    pub fn by_address(&self, ua: &str) -> Result<Vec<Record>, LocalError> {
+        let conn = self.db.lock();
+        let (rows, _) = core::registrations_by_ua(&conn, ua, 500, 0)?;
+        Ok(rows.into_iter().map(Record::from).collect())
+    }
+}
+
+/// seer-sync account adapter. Same shape as zns-resolver's `sync::Registry`
+/// (src/sync.rs @ b5a1ccb), without the RPC server and the tip publisher.
+struct RegistryAccount {
+    db: Db,
+    network: Network,
+}
+
+type DynErr = Box<dyn StdError + Send + Sync>;
+
+impl Account for RegistryAccount {
+    fn checkpoint(&self) -> Result<Option<Cursor>, DynErr> {
+        let conn = self.db.lock();
+        Ok(core::checkpoint(&conn)?)
+    }
+
+    fn birthday(&self) -> Result<BlockHeight, DynErr> {
+        let conn = self.db.lock();
+        Ok(core::birthday(&conn)?)
+    }
+
+    fn nullifiers(&self) -> Result<Nullifiers, DynErr> {
+        let conn = self.db.lock();
+        Ok(core::nullifiers(&conn)?)
+    }
+
+    fn rewind(&self, to: Cursor) -> Result<(), DynErr> {
+        let conn = self.db.lock();
+        core::rewind(&conn, to)?;
+        Ok(())
+    }
+
+    fn apply_transactions(&self, at: Cursor, transactions: &[WalletTx]) -> Result<(), DynErr> {
+        let (birthday, facts) = {
+            let conn = self.db.lock();
+            (core::birthday(&conn)?, core::lineage_facts(&conn)?)
+        };
+        let lineage = core::fold_lineage(u32::from(birthday), facts);
+        let conn = self.db.lock();
+        core::apply_batch(&conn, at, transactions, lineage, self.network.network_type())?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+impl LocalRegistry {
+    /// Test helper: a registry whose `names` table holds exactly `records`,
+    /// marked synced to `height`. Bypasses the chain; for audit/resolve tests.
+    pub(crate) fn with_records_for_test(
+        net: ZnsNetwork,
+        path: &Path,
+        records: &[Record],
+        height: u32,
+    ) -> Self {
+        let reg = Self::open(net, path).expect("open");
+        {
+            let conn = reg.db.lock();
+            for r in records {
+                let txid = TxId::from_hex(&r.txid).expect("txid hex");
+                conn.execute(
+                    "INSERT INTO names (name, height, action, ua, expires_at, prev, cmx, nullifier,
+                                        txid, tx_index, action_index, memo)
+                     VALUES (?1, ?2, ?3, ?4, ?5, zeroblob(32), zeroblob(32), zeroblob(32),
+                             ?6, 0, 0, ?7)",
+                    rusqlite::params![
+                        r.name,
+                        r.height,
+                        r.last_action,
+                        r.address,
+                        r.expires_at,
+                        txid.as_ref().to_vec(),
+                        test_memo(r),
+                    ],
+                )
+                .expect("insert");
+            }
+            conn.execute(
+                "UPDATE registry_account SET sync_height = ?1, sync_hash = zeroblob(32) WHERE id = 0",
+                rusqlite::params![height],
+            )
+            .expect("checkpoint");
+        }
+        reg
+    }
+}
+
+/// A 512-byte memo carrying the Name Note text, as the registry stores it.
+#[cfg(test)]
+fn test_memo(r: &Record) -> Vec<u8> {
+    let text = format!(
+        "ZNS:{}:{}:{}:{}:{}",
+        r.last_action,
+        r.name,
+        r.address,
+        r.expires_at,
+        if r.last_action == "claim" { "0".repeat(64) } else { "1".repeat(64) }
+    );
+    let mut m = text.into_bytes();
+    m.resize(512, 0);
+    m
+}

@@ -1,0 +1,208 @@
+//! `zns-verifier` command line.
+//!
+//! ```text
+//! zns-verifier [--network testnet|mainnet] [--db PATH] sync
+//! zns-verifier [--network ...] verify  [--resolver URL] [--json] [--no-sync]
+//! zns-verifier [--network ...] resolve NAME [--resolver URL] [--no-sync]
+//! zns-verifier [--network ...] whois ADDRESS [--no-sync]
+//! ```
+//! Exit codes: 0 ok, 1 refusal/alarm, 2 usage or infrastructure error.
+
+use std::process::ExitCode;
+use std::time::Duration;
+
+use clap::{Parser, Subcommand};
+use zns_verifier::audit::{audit, EntryStatus};
+use zns_verifier::networks::{by_name, ZnsNetwork};
+use zns_verifier::{resolve, LocalRegistry, RemoteResolver, ResolveError};
+
+#[derive(Parser)]
+#[command(name = "zns-verifier", version, about = "Verify Zcash Names against the chain, not a server")]
+struct Cli {
+    /// testnet or mainnet (mainnet is read-only by nature: this tool never spends).
+    #[arg(long, default_value = "testnet", global = true)]
+    network: String,
+    /// Registry database path (default: zns-<network>.sqlite in the current directory).
+    #[arg(long, global = true)]
+    db: Option<String>,
+    /// Do not sync to the chain tip first; use the stored verified height.
+    #[arg(long, global = true)]
+    no_sync: bool,
+    /// Upper bound for a sync, in seconds.
+    #[arg(long, default_value_t = 900, global = true)]
+    sync_timeout: u64,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Sync the local registry from the mint birthday (or last position) to the tip.
+    Sync,
+    /// Compare a resolver's full list with the chain-derived registry.
+    Verify {
+        /// Resolver URL (default: the deployment's first public resolver).
+        #[arg(long)]
+        resolver: Option<String>,
+        /// Print the report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Resolve a name from the chain-derived registry; refuse on any doubt.
+    Resolve {
+        /// Name, with or without .zec / .zcash.
+        name: String,
+        /// Cross-check against this resolver (its full list is fetched; the name is never sent).
+        #[arg(long)]
+        resolver: Option<String>,
+        /// Print the result as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Names currently bound to an address, from the chain-derived registry.
+    Whois {
+        /// Unified address.
+        address: String,
+    },
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "warn".into()),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+    let cli = Cli::parse();
+    match run(cli).await {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let net: ZnsNetwork = by_name(&cli.network).ok_or("network must be testnet or mainnet")?;
+    let db = cli.db.clone().unwrap_or_else(|| format!("zns-{}.sqlite", net.name));
+    let local = LocalRegistry::open(net, &db)?;
+
+    if !cli.no_sync || matches!(cli.cmd, Cmd::Sync) {
+        let before = local.synced_height()?;
+        eprintln!(
+            "syncing {} registry from {} via lightwalletd …",
+            net.name,
+            before.map_or(format!("mint birthday {}", net.mint_birthday), |h| format!("block {h}"))
+        );
+        let out = local.sync_to_tip(Duration::from_secs(cli.sync_timeout)).await?;
+        eprintln!("registry verified to block {} (tip {})", out.to, out.tip);
+    }
+
+    let timeout = Duration::from_secs(20);
+    match cli.cmd {
+        Cmd::Sync => Ok(ExitCode::SUCCESS),
+        Cmd::Verify { resolver, json } => {
+            let url = resolver.unwrap_or_else(|| net.default_resolvers[0].to_string());
+            let report = audit(&local, &RemoteResolver::new(url, timeout)).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("resolver   {}", report.resolver);
+                println!(
+                    "registry key matches pinned: {}",
+                    if report.viewing_key_matches_pinned { "yes" } else { "NO — ALARM" }
+                );
+                println!(
+                    "heights    local {}  resolver {}",
+                    report.local_height,
+                    report.resolver_height.map_or("?".into(), |h| h.to_string())
+                );
+                for e in &report.entries {
+                    let line = match &e.status {
+                        EntryStatus::Verified => "verified".to_string(),
+                        EntryStatus::Mismatch { fields, chain, resolver } => format!(
+                            "MISMATCH {fields:?}: chain {} vs resolver {}",
+                            short(&chain.address),
+                            short(&resolver.address)
+                        ),
+                        EntryStatus::NotOnChain { .. } => "NOT ON CHAIN (resolver invented it)".into(),
+                        EntryStatus::HiddenByResolver { .. } => "HIDDEN by resolver".into(),
+                        EntryStatus::AheadOfLocalSync { resolver } => {
+                            format!("pending (resolver at {}, newer than local sync)", resolver.height)
+                        }
+                    };
+                    println!("  {:<24} {line}", e.name);
+                }
+                let (v, a, p) = report.counts();
+                println!("summary    {v} verified, {a} alarms, {p} pending");
+            }
+            Ok(if report.is_clean() { ExitCode::SUCCESS } else { ExitCode::from(1) })
+        }
+        Cmd::Resolve { name, resolver, json } => {
+            let remote = resolver.map(|u| RemoteResolver::new(u, timeout));
+            match resolve(&local, &name, remote.as_ref()).await {
+                Ok(r) => {
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&r)?);
+                    } else {
+                        println!("{}", r.record.address);
+                        eprintln!(
+                            "verified on chain: {} {} at block {} (tx {}); registry verified to {}{}",
+                            r.record.name,
+                            r.record.last_action,
+                            r.record.height,
+                            r.record.txid,
+                            r.verified_at_height,
+                            match r.resolver_agrees {
+                                Some(true) => "; resolver agrees",
+                                Some(false) => "; resolver DISAGREES",
+                                None => "",
+                            }
+                        );
+                    }
+                    Ok(ExitCode::SUCCESS)
+                }
+                Err(e @ (ResolveError::NotSynced
+                | ResolveError::NotRegistered { .. }
+                | ResolveError::ResolverKeyMismatch { .. }
+                | ResolveError::ResolverDisagrees { .. }
+                | ResolveError::InvalidName(_))) => {
+                    eprintln!("REFUSED: {e}");
+                    if let ResolveError::ResolverDisagrees { chain, resolver, .. } = &e {
+                        eprintln!(
+                            "  chain says    {}",
+                            chain.as_ref().map_or("(no registration)".into(), |c| c.address.clone())
+                        );
+                        eprintln!(
+                            "  resolver says {}",
+                            resolver.as_ref().map_or("(no registration)".into(), |c| c.address.clone())
+                        );
+                    }
+                    Ok(ExitCode::from(1))
+                }
+                Err(e) => Err(e.into()),
+            }
+        }
+        Cmd::Whois { address } => {
+            let names = local.by_address(&address)?;
+            if names.is_empty() {
+                println!("(no names bound to this address)");
+            }
+            for r in names {
+                println!("{} (block {}, {})", r.name, r.height, r.last_action);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+fn short(a: &str) -> String {
+    if a.len() > 24 {
+        format!("{}…{}", &a[..14], &a[a.len() - 6..])
+    } else {
+        a.to_string()
+    }
+}
