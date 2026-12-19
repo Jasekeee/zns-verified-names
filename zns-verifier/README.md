@@ -40,6 +40,7 @@ zns-verifier [--network testnet|mainnet] sync
 zns-verifier [--network ...] verify  [--resolver URL] [--json]
 zns-verifier [--network ...] resolve NAME [--resolver URL] [--json]
 zns-verifier [--network ...] whois UNIFIED_ADDRESS
+zns-verifier --offline [--max-age-mins 1440] resolve NAME   # no network; cache height and age shown
 mock-resolver --mode honest|evil|wrongkey|down [--target NAME] [--port 8090]
 ```
 
@@ -83,6 +84,36 @@ Exit codes: `0` ok, `1` refusal or alarm, `2` usage or infrastructure error.
 
    An unreachable resolver is not a refusal: the chain answer does not depend
    on it.
+
+## Lookalike names
+
+Names are `[a-z0-9]{1,63}`, so there are no Unicode homoglyphs. The
+confusions left are digit-for-letter swaps (`a1ice`), letter pairs that
+render as one letter (`rn` and `m`), and one-keystroke typos.
+
+`resolve` warns about every registered name that is confusable with the one
+asked for and bound to a different address. Two names are confusable when
+they have the same visual skeleton (`0→o`, `1/i/j→l`, `rn→m`, and so on) or,
+for names of four or more characters, are one edit apart. An unregistered
+name gets a "did you mean" list.
+
+The wallet goes one step further. It refuses to send to a name when a
+lookalike was **claimed earlier**, because that is what a squat looks like.
+The claim height comes from the chain's event history, so a later address
+update does not reset it. The user can still pay that name by pasting its
+address.
+
+Real testnet example: `wizsimtest9b` (claimed at 4,662,994) is one edit from
+`wizsimtest9` (claimed at 4,659,190), and the two are bound to different
+addresses. `send wizsimtest9b` is refused; `send wizsimtest9` warns.
+
+## Offline cache
+
+Every finished sync records its height and time. `--offline` answers from
+that cache with no network at all. It prints "verified to block N, synced X
+min ago", and it refuses when the cache is older than `--max-age-mins`
+(default 24 h). The wallet does the same automatically when the registry
+sync fails. It does not consult the resolver on a cached answer.
 
 ## Findings
 
