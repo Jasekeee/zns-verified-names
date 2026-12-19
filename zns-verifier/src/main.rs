@@ -36,6 +36,14 @@ struct Cli {
     /// Expected sha256 of the --snapshot file.
     #[arg(long, global = true)]
     snapshot_sha256: Option<String>,
+    /// Offline: no network at all. Answers come from the local cache, with
+    /// its block height and age, and are refused if it is older than
+    /// --max-age-mins.
+    #[arg(long, global = true)]
+    offline: bool,
+    /// Oldest cache an offline answer may use, in minutes.
+    #[arg(long, default_value_t = 24 * 60, global = true)]
+    max_age_mins: u64,
     /// Upper bound for a sync, in seconds.
     #[arg(long, default_value_t = 900, global = true)]
     sync_timeout: u64,
@@ -112,7 +120,16 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         _ => LocalRegistry::open(net, &db)?,
     };
 
-    if !cli.no_sync || matches!(cli.cmd, Cmd::Sync) {
+    if cli.offline {
+        if matches!(cli.cmd, Cmd::Verify { .. } | Cmd::Sync) {
+            return Err("--offline answers resolve and whois only".into());
+        }
+        let (height, age) = local.fresh_enough(Duration::from_secs(cli.max_age_mins * 60))?;
+        eprintln!(
+            "OFFLINE: answering from the local cache, verified to block {height}, synced {} min ago. Newer registrations or changes are not seen.",
+            age / 60
+        );
+    } else if !cli.no_sync || matches!(cli.cmd, Cmd::Sync) {
         let before = local.synced_height()?;
         eprintln!(
             "syncing {} registry from {} via lightwalletd …",
@@ -176,6 +193,7 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             Ok(if report.is_clean() { ExitCode::SUCCESS } else { ExitCode::from(1) })
         }
         Cmd::Resolve { name, resolver, json } => {
+            let resolver = resolver.filter(|_| !cli.offline);
             let snapshot = match resolver {
                 None => None,
                 Some(url) => match RemoteResolver::new(url, timeout).snapshot().await {
@@ -204,6 +222,18 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                                 Some(false) => "; resolver DISAGREES",
                                 None => "",
                             }
+                        );
+                    }
+                    for l in &r.lookalikes {
+                        let older = r.shadowed_by_older().iter().any(|o| o.name == l.name);
+                        eprintln!(
+                            "WARNING: {} looks like {} ({:?}), a different registered name bound to {}, claimed at block {}{}. Check which one you mean.",
+                            r.record.name,
+                            l.name,
+                            l.reason,
+                            short(&l.address),
+                            l.claimed_at.map_or("?".into(), |h| h.to_string()),
+                            if older { ", BEFORE this one" } else { "" }
                         );
                     }
                     Ok(ExitCode::SUCCESS)

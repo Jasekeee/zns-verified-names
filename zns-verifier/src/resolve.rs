@@ -23,6 +23,22 @@ pub struct Resolution {
     /// when none was given (for example the resolver was unreachable: the
     /// chain answer does not depend on it).
     pub resolver_agrees: Option<bool>,
+    /// Other registered names that could be mistaken for this one and are
+    /// bound to a different address.
+    pub lookalikes: Vec<crate::similar::Lookalike>,
+    /// Height of the claim that started the current ownership, when known.
+    pub claimed_at: Option<u32>,
+}
+
+impl Resolution {
+    /// Lookalikes claimed before this name: the pattern of a squat on an
+    /// existing name. A wallet should not send to this name on its own say.
+    pub fn shadowed_by_older(&self) -> Vec<&crate::similar::Lookalike> {
+        self.lookalikes
+            .iter()
+            .filter(|l| matches!((l.claimed_at, self.claimed_at), (Some(theirs), Some(ours)) if theirs < ours))
+            .collect()
+    }
 }
 
 /// Why no address is returned.
@@ -35,12 +51,14 @@ pub enum ResolveError {
     #[error("the local registry has not been synced; refusing to answer")]
     NotSynced,
     /// The chain has no live registration for this name.
-    #[error("{name} is not registered (verified up to block {verified_at_height})")]
+    #[error("{name} is not registered (verified up to block {verified_at_height}){}", did_you_mean_text(did_you_mean))]
     NotRegistered {
         /// Normalized name.
         name: String,
         /// Local verified height.
         verified_at_height: u32,
+        /// Registered names it could be a misspelling of.
+        did_you_mean: Vec<crate::similar::Lookalike>,
     },
     /// The resolver indexes a different registry key than the pinned one.
     #[error("resolver {url} indexes a different registry viewing key than the pinned one")]
@@ -122,8 +140,34 @@ pub fn resolve(
         }
     }
 
+    let registered = local.all()?;
     match chain {
-        Some(record) => Ok(Resolution { record, verified_at_height, resolver_agrees }),
-        None => Err(ResolveError::NotRegistered { name, verified_at_height }),
+        Some(record) => {
+            let mut lookalikes = crate::similar::lookalikes(&name, Some(&record.address), &registered);
+            for l in &mut lookalikes {
+                l.claimed_at = local.claim_height(&l.name)?;
+            }
+            Ok(Resolution {
+                lookalikes,
+                claimed_at: local.claim_height(&record.name)?,
+                record,
+                verified_at_height,
+                resolver_agrees,
+            })
+        }
+        None => Err(ResolveError::NotRegistered {
+            did_you_mean: crate::similar::lookalikes(&name, None, &registered),
+            name,
+            verified_at_height,
+        }),
+    }
+}
+
+fn did_you_mean_text(names: &[crate::similar::Lookalike]) -> String {
+    if names.is_empty() {
+        String::new()
+    } else {
+        let list: Vec<&str> = names.iter().map(|l| l.name.as_str()).collect();
+        format!("; did you mean {}?", list.join(", "))
     }
 }

@@ -269,3 +269,53 @@ fn a_snapshot_with_the_wrong_sha256_is_refused_before_use() {
     assert_eq!(floor, HEIGHT);
     assert_eq!(reg.all().unwrap().len(), fixture().len());
 }
+
+#[tokio::test]
+async fn a_lookalike_claimed_earlier_shadows_the_newer_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut records = fixture();
+    // An attacker claims a1matymeetup after almatymeetup, bound elsewhere.
+    records.push(Record {
+        name: "a1matymeetup".into(),
+        address: OTHER_ADDR.into(),
+        txid: "22".repeat(32),
+        height: HEIGHT - 5,
+        last_action: "claim".into(),
+        expires_at: "none".into(),
+    });
+    let reg = LocalRegistry::with_records_for_test(TESTNET, &dir.path().join("r.sqlite"), &records, HEIGHT);
+    reg.add_claim_event_for_test("almatymeetup", 4_756_701);
+    reg.add_claim_event_for_test("a1matymeetup", HEIGHT - 5);
+
+    let attacker = resolve(&reg, "a1matymeetup", None).expect("registered");
+    let shadows: Vec<_> = attacker.shadowed_by_older().iter().map(|l| l.name.clone()).collect();
+    assert_eq!(shadows, vec!["almatymeetup".to_string()]);
+
+    let original = resolve(&reg, "almatymeetup", None).expect("registered");
+    assert_eq!(original.lookalikes.len(), 1, "warned about the newcomer");
+    assert!(original.shadowed_by_older().is_empty(), "the original is not shadowed");
+
+    match resolve(&reg, "a1matymeetupp", None) {
+        Err(ResolveError::NotRegistered { did_you_mean, .. }) => {
+            assert!(did_you_mean.iter().any(|l| l.name == "a1matymeetup"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn offline_answers_carry_their_height_and_refuse_when_stale() {
+    use crate::local::LocalError;
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let reg = local(&dir);
+    assert!(matches!(reg.fresh_enough(Duration::from_secs(3600)), Err(LocalError::NeverSynced)));
+    reg.set_last_sync_for_test(HEIGHT, 600);
+    let (height, age) = reg.fresh_enough(Duration::from_secs(3600)).expect("fresh");
+    assert_eq!(height, HEIGHT);
+    assert!((600..700).contains(&age));
+    assert!(matches!(
+        reg.fresh_enough(Duration::from_secs(60)),
+        Err(LocalError::Stale { height: HEIGHT, .. })
+    ));
+}

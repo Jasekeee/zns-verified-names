@@ -22,6 +22,7 @@ pub mod name;
 pub mod networks;
 pub mod remote;
 pub mod resolve;
+pub mod similar;
 
 // Vendored engine: some read APIs (event log, paging) are kept for the
 // upcoming history and ownership-change features.

@@ -52,6 +52,19 @@ pub enum LocalError {
     /// I/O while installing a snapshot.
     #[error("snapshot: {0}")]
     SnapshotIo(String),
+    /// Offline answer refused: the last sync is older than allowed.
+    #[error("offline cache is stale: verified to block {height}, synced {age_secs} s ago (limit {max_age_secs} s); refusing")]
+    Stale {
+        /// Height of the cache.
+        height: u32,
+        /// Seconds since that sync finished.
+        age_secs: u64,
+        /// Limit.
+        max_age_secs: u64,
+    },
+    /// Offline answer refused: this registry was never synced on this machine.
+    #[error("offline cache has no recorded sync; run a sync first")]
+    NeverSynced,
     /// The sync did not reach the tip in time.
     #[error("sync timed out at height {reached} (tip {tip})")]
     Timeout {
@@ -173,6 +186,45 @@ impl LocalRegistry {
         self.net
     }
 
+    /// - writes the time and height of a finished sync
+    fn record_sync(&self, height: u32) -> Result<(), LocalError> {
+        let conn = self.db.lock();
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS zv_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")?;
+        conn.execute(
+            "INSERT OR REPLACE INTO zv_meta (key, value) VALUES ('synced_at', ?1), ('synced_height', ?2)",
+            rusqlite::params![unix_now().to_string(), height.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// When the last sync on this machine finished: (verified height, unix seconds).
+    pub fn last_sync(&self) -> Result<Option<(u32, u64)>, LocalError> {
+        let conn = self.db.lock();
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS zv_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")?;
+        let get = |key: &str| -> rusqlite::Result<Option<String>> {
+            match conn.query_row("SELECT value FROM zv_meta WHERE key = ?1", [key], |r| r.get(0)) {
+                Ok(v) => Ok(Some(v)),
+                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                Err(e) => Err(e),
+            }
+        };
+        let (Some(at), Some(h)) = (get("synced_at")?, get("synced_height")?) else {
+            return Ok(None);
+        };
+        Ok(at.parse().ok().zip(h.parse().ok()).map(|(at, h)| (h, at)))
+    }
+
+    /// Offline use: the cache's (height, age in seconds) if its last sync is
+    /// at most `max_age` old, else a refusal.
+    pub fn fresh_enough(&self, max_age: Duration) -> Result<(u32, u64), LocalError> {
+        let (height, at) = self.last_sync()?.ok_or(LocalError::NeverSynced)?;
+        let age_secs = unix_now().saturating_sub(at);
+        if age_secs > max_age.as_secs() {
+            return Err(LocalError::Stale { height, age_secs, max_age_secs: max_age.as_secs() });
+        }
+        Ok((height, age_secs))
+    }
+
     /// Height the registry has been verified up to, if any.
     pub fn synced_height(&self) -> Result<Option<u32>, LocalError> {
         let conn = self.db.lock();
@@ -194,7 +246,7 @@ impl LocalRegistry {
         drop(client);
 
         if from.is_some_and(|h| h >= tip) {
-            return Ok(SyncOutcome { from, to: from.unwrap_or(tip), tip });
+            return self.finish_sync(SyncOutcome { from, to: from.unwrap_or(tip), tip });
         }
 
         let network: Network = self.net.network;
@@ -230,7 +282,7 @@ impl LocalRegistry {
                         let reached = self.synced_height()?.unwrap_or(0);
                         if reached >= tip {
                             // Batches commit atomically, so stopping between them is safe.
-                            return Ok(SyncOutcome { from, to: reached, tip });
+                            return self.finish_sync(SyncOutcome { from, to: reached, tip });
                         }
                         if tokio::time::Instant::now() >= deadline {
                             return Err(LocalError::Timeout { reached, tip });
@@ -240,7 +292,7 @@ impl LocalRegistry {
             }
             let reached = self.synced_height()?.unwrap_or(0);
             if reached >= tip {
-                return Ok(SyncOutcome { from, to: reached, tip });
+                return self.finish_sync(SyncOutcome { from, to: reached, tip });
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
@@ -250,6 +302,11 @@ impl LocalRegistry {
         } else {
             Err(LocalError::Sync(format!("{last_error} (reached {reached}, tip {tip})")))
         }
+    }
+
+    fn finish_sync(&self, out: SyncOutcome) -> Result<SyncOutcome, LocalError> {
+        self.record_sync(out.to)?;
+        Ok(out)
     }
 
     /// How many Name Note transactions were judged by both checks, and the
@@ -270,6 +327,17 @@ impl LocalRegistry {
                 })
                 .collect(),
         ))
+    }
+
+    /// Height of the latest claim of `name`: the start of its current
+    /// ownership (updates and sales keep it).
+    pub fn claim_height(&self, name: &str) -> Result<Option<u32>, LocalError> {
+        let conn = self.db.lock();
+        Ok(conn.query_row(
+            "SELECT MAX(height) FROM name_events WHERE name = ?1 AND action = 'claim'",
+            rusqlite::params![name],
+            |r| r.get::<_, Option<u32>>(0),
+        )?)
     }
 
     /// Every current registration, ordered by name.
@@ -295,6 +363,13 @@ impl LocalRegistry {
         let (rows, _) = core::registrations_by_ua(&conn, ua, 500, 0)?;
         Ok(rows.into_iter().map(Record::from).collect())
     }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default()
 }
 
 /// seer-sync account adapter. Same shape as zns-resolver's `sync::Registry`
@@ -391,8 +466,35 @@ impl LocalRegistry {
     }
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
+impl LocalRegistry {
+    /// Test helper: a claim event for `name` at `height`.
+    pub fn add_claim_event_for_test(&self, name: &str, height: u32) {
+        let conn = self.db.lock();
+        conn.execute(
+            "INSERT INTO name_events (name, height, action, ua, expires_at, prev, cmx, nullifier,
+                                      txid, tx_index, action_index, memo)
+             VALUES (?1, ?2, 'claim', '', 'none', zeroblob(32), zeroblob(32), zeroblob(32),
+                     randomblob(32), 0, 0, zeroblob(512))",
+            rusqlite::params![name, height],
+        )
+        .expect("insert event");
+    }
+}
+
 #[cfg(test)]
 impl LocalRegistry {
+    /// Test helper: pretends the last sync finished `ago_secs` seconds ago.
+    pub(crate) fn set_last_sync_for_test(&self, height: u32, ago_secs: u64) {
+        self.record_sync(height).expect("record");
+        let conn = self.db.lock();
+        conn.execute(
+            "UPDATE zv_meta SET value = ?1 WHERE key = 'synced_at'",
+            rusqlite::params![(unix_now() - ago_secs).to_string()],
+        )
+        .expect("backdate");
+    }
+
     /// Test helper: records a disagreement for `txid` (explorer order).
     pub(crate) fn mark_disputed_for_test(&self, name: &str, txid_hex: &str, height: u32) {
         let conn = self.db.lock();
