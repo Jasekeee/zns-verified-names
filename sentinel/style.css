@@ -184,3 +184,5 @@ table.reg { width: 100%; border-collapse: collapse; font-size: 14px; }
 .verify-yourself p { margin: 6px 0; color: #cdd3de; }
 .verify-yourself pre { margin: 8px 0; padding: 10px 12px; background: var(--bg2); border: 1px solid var(--line); border-radius: 10px; overflow-x: auto; }
 .verify-yourself pre code { font-size: 13.5px; color: var(--text); }
+.hero .what { margin: 0 0 14px; color: var(--muted); font-size: 16px; max-width: 760px; }
+.hero .what .mono { color: var(--text); }

@@ -30,9 +30,9 @@ function renderStatus() {
   el.className = "status " + (honest ? "ok" : "alert");
   const when = `block <span class="mono">${num(m.verified_to)}</span> <span class="sep">·</span> checked ${ago(m.checked_at)} <span class="muted">(${utc(m.checked_at)})</span>`;
   el.innerHTML = honest
-    ? `<span class="big"><span class="ok-mark">✓</span> Name server honest</span>
+    ? `<span class="big"><span class="ok-mark">✓</span> Name server agreed with the chain at block ${num(m.verified_to)}</span>
        <span>${num(c.verified)}/${num(c.names)} ${esc(m.network)} names verified on-chain</span>
-       <span class="sep">·</span><span>${when}</span>`
+       <span class="sep">·</span><span>checked ${ago(m.checked_at)} <span class="muted">(${utc(m.checked_at)})</span></span>`
     : `<span class="big"><span class="alert-mark">⛔ ALERT</span></span>
        <span>${num(c.alarms)} disagreement(s) between the name server and the chain${m.viewing_key_matches_pinned ? "" : "; the server indexes a different registry key"}${m.disputed.length ? `; ${m.disputed.length} disputed transaction(s)` : ""}</span>
        <span class="sep">·</span><span>${when}</span>`;
@@ -46,7 +46,7 @@ function renderStatus() {
 const SCENARIOS = {
   substitute: { label: "address substitution", lie: "The server rebinds the name to an attacker's address (synthetic, not a real wallet)." },
   replay: { label: "replayed old address", lie: "The server answers with the name's previous on-chain record, before its last update." },
-  fake: { label: "fake name", lie: "The server invents a lookalike name the chain never registered." },
+  fake: { label: "invented name", lie: "The server invents a lookalike name the chain never registered." },
 };
 
 function reason(v, scenario) {
@@ -220,7 +220,8 @@ function route() {
     return;
   }
   showTab("lab");
-  setLab(a || state.name, b);
+  // A bare URL opens straight on an attack, so the first thing seen is a refusal.
+  setLab(a || state.name, a ? b : "substitute");
 }
 
 async function load() {

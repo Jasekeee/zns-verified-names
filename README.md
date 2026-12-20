@@ -1,8 +1,8 @@
 # Verified Zcash Names for Zingo: Nym protects who you're looking up. We verify who you're paying.
 
-**A verification layer any Zcash wallet can plug in: names are checked against the chain, not trusted from a server.**
-
-**Live site: [ZNS Sentinel](https://jasekeee.github.io/zns-verified-names/sentinel/)**: an attack lab, the full mainnet registry checked against the chain, and the findings ([about the data](sentinel/README.md)).
+**What:** a verification layer for Zcash Names (`alice.zec` → a Zcash address), built to plug into any wallet and working in zingo-cli today: names are checked against the chain, not trusted from a name server.
+**For:** wallet developers (a Rust crate and a CLI with JSON output) and Zingo users (send by name, names in payment history).
+**Try it:** the [ZNS Sentinel](https://jasekeee.github.io/zns-verified-names/sentinel/) site in a browser, or `git clone --recursive https://github.com/Jasekeee/zns-verified-names && cd zns-verified-names && make demo-fast`.
 
 When you send to `alice.zec`, a wallet asks a ZNS name server which address
 that is, and pays whatever comes back. If the server is wrong, hacked or
@@ -20,7 +20,7 @@ screen.
 
 | | 1. Trust the server's list | 2. Private lookup over Nym | **3. This project** |
 |---|---|---|---|
-| Name server sees your IP | yes, over a direct connection | no (Nym) | **no** (Nym) |
+| Name server sees your IP | yes, over a direct connection | no (Nym) | **no** in the wallet (Nym); yes from the CLI (`--resolver` is plain HTTPS) |
 | Name server sees which name you look up | no (whole list) | **yes** (one name per query) | **no** (whole list) |
 | A lying or hacked server can redirect your payment | **yes** | **yes** | **no**: the answer is checked against the chain; any disagreement is a refusal |
 | Works when the name server is down | no | no | **yes**, from the local registry |
@@ -33,7 +33,7 @@ which name you look up ([Limitations](#7-limitations)).
 |---|---|
 | **Zingo challenge** | Zcash Names in zingolib and zingo-cli: private lookups over Nym (`NetworkAccess::post`), send by name, names in payment history (reverse lookup), all checked against the chain. |
 | **Developer tool** | `zns-verifier`: a Rust crate and CLI that any wallet or interface (Zingo PC, Zingo mobile, an explorer) can put under its name lookups as a verification layer. |
-| **Proof** | Two real testnet payments by name (below); every testnet (26/26) and mainnet (439/439) name verified against the chain; 0 disagreements between two independent rule checks. |
+| **Proof** | Two real testnet payments by name (below). On Dec 20, 2026 every name was verified against the chain: testnet 27/27 (block 4,764,934, 06:12 UTC) and mainnet 439/439 (block 3,695,703, 05:49 UTC), with 0 disagreements between the two implementations of the admission rules. |
 
 Video: see the submission post. · Testnet payments by name:
 [`0c6cc102…a724`](#6-testing) (amsterdam.zec), [`fe5e909d…5467`](#6-testing)
@@ -180,7 +180,7 @@ hours. A cached answer is never compared with a server.
 | **Name Notes** (shielded notes to the ZNS registry address, memo `ZNS:<action>:<name>:<ua>:...`) | Trial-decrypted from compact blocks; each note's `rseed` must equal `name_note_rseed(fields, prev)`, which binds the note to its memo. |
 | **Unified full viewing key** of the registry | Pinned in the code; the only key this project ever uses. No spending key anywhere. |
 | **lightwalletd** (`testnet.zec.rocks`) via [seer-sync](https://crates.io/crates/seer-sync) | Compact blocks and full transactions from the mint birthday to the tip. |
-| **[zns-verify](https://docs.rs/zns-verify/0.4.0)** and the **zns-resolver** engine | Two independent judges of every claim, update and release. |
+| **[zns-verify](https://docs.rs/zns-verify/0.4.0)** and the **zns-resolver** engine | Two implementations of the admission rules; both judge every claim, update and release. |
 | **zingolib / zingo-cli** | `names` command, send by name, names in history; the payment is an ordinary shielded transaction. |
 | **Nym mixnet** (zingolib `NetworkAccess`) | The name server's whole list is fetched over Nym; the testnet payment was also transmitted over Nym. |
 | **Unified addresses** | What names resolve to; compared exactly with the server's answer. |
@@ -232,10 +232,10 @@ flowchart LR
 
 | Attacker | Can they redirect a payment? | Why |
 |---|---|---|
-| ZNS name server operator (malicious, hacked, coerced) | **No** | Answers come from the chain; the server is only compared. |
+| ZNS name server operator (malicious, hacked, coerced) | **No**, unless it also controls the lightwalletd server (below) | Answers come from the chain; the server is only compared. |
 | Network attacker between wallet and name server | **No** | Same reason. |
 | A registrant squatting a lookalike name | **Mostly no** | Warning on every lookalike; refusal when the older lookalike is bound elsewhere. |
-| lightwalletd server | Can hide or delay blocks (stale answer, shown with its height); cannot forge Name Notes | Notes must decrypt with the registry key and bind to their memo. |
+| lightwalletd server | **Yes, if the name server agrees with it.** It can hide or delay blocks, and it can feed fabricated blocks: seer-sync checks that blocks link (`prev_hash`) and that note-tree sizes add up, not proof of work or tree roots; the registry's viewing key is public, so anyone can build Name Notes that decrypt with it; and the note-to-memo binding is a public hash. | Caught when the name server's list disagrees with the fabricated chain: that is a refusal. Not caught if both servers lie the same way. Cross-checking a second, independent lightwalletd is future work. |
 | Holder of the registry spending key (the mint's TEE) | **Yes** | The registry *is* that key. This tool proves what the registry wrote, not that the mint was honest. |
 
 Out of scope: a compromised device and a malicious build of this tool.
@@ -288,7 +288,7 @@ N** (ADR 0004). `make demo` does the same with nothing trusted but the chain
 
 ```sh
 make test           # zns-verifier: 64 tests, no network needed, ~10 s after the build
-make test-wallet    # zingolib names tests + zingo-cli's 232 tests
+make test-wallet    # zingo-cli: 231 upstream tests + 1 new; zingolib: 3 new names tests
 make demo-fast      # live testnet run
 ```
 
@@ -297,7 +297,7 @@ Expected results:
 | Step | Expected output |
 |---|---|
 | `make test` | `test result: ok. 64 passed; 0 failed` |
-| `make demo-fast`, step 1 | `registry key matches pinned: yes`, `two checks ... 0 disagreements`, `summary N verified, 0 alarms` (N grows as people register names: 16 on Dec 19, 27 on Dec 20) |
+| `make demo-fast`, step 1 | `registry key matches pinned: yes`, `two checks ... 0 disagreements`, `summary N verified, 0 alarms` (N grows as people register names: 27 on Dec 20, 2026) |
 | `make demo-fast`, step 2 | the address of `amsterdam` and `verified on chain: amsterdam claim at block 4619166 ...; resolver agrees` |
 | `make demo-fast`, step 3 | `REFUSED  the server lied about amsterdam.zec (address). Nothing is sent.`, then the audit: `MISMATCH ["address"]` and `summary N-1 verified, 1 alarms` |
 | `make wallet-demo` | `names resolve` JSON with `"resolver": "the resolver's list (fetched over Nym) agrees"` (or "resolver not consulted" if Nym is slow); three `Error: REFUSED: ...` lines for `nobodyhere.zec`, `wizsimtest9b` and `amsterdarn` (`rn` for `m`) |
@@ -305,7 +305,7 @@ Expected results:
 | Where | What | Result |
 |---|---|---|
 | `zns-verifier` | 64 tests: 41 vendored engine tests (each admission test is also a two-check differential test), scenario tests on real testnet records (honest, lying, wrong-key and unreachable server; invented and hidden names; disputed record; snapshot tampering; lookalike squat; stale cache; JSON answers, refusals and whois labels), name and lookalike rules | pass |
-| zingolib fork | `zingolib-cli` 232 tests, `zingolib` names tests, netutils POST tests (offline + live through Nym) | pass |
+| zingolib fork | `zingolib-cli`: 232 tests (231 upstream still pass + 1 new); `zingolib`: 3 new names tests; netutils: 2 new POST tests (one offline, one live through Nym) | pass |
 | zingolib fork | `cargo clippy`, `rustfmt`, `dupes-gate` (0 exact, 16 near = ceiling), `complexity-gate` | pass |
 | live | full syncs from the mint birthday on testnet and mainnet; a testnet payment by name | see Results |
 
@@ -369,10 +369,8 @@ answer alone; both transactions were sent through the mixnet. Afterwards
 
 | Network | Names | Name server agrees | Name Note transactions judged by both checks | Disagreements |
 |---|---|---|---|---|
-| testnet, Dec 19 (to block 4,762,777) | 16 | 16/16 | 22 | 0 |
-| testnet, Dec 20 (to block 4,763,412) | 22 | 22/22 | 28 | 0 |
-| testnet, Dec 20, fresh clone from GitHub (to block 4,764,756) | 26 | 26/26 | 33 | 0 |
-| mainnet, Dec 19 (to block 3,693,583) | 439 | 439/439 | 441 | 0 |
+| testnet, Dec 20, 06:12 UTC (to block 4,764,934) | 27 | 27/27 | 34 | 0 |
+| mainnet, Dec 20, 05:49 UTC (to block 3,695,703) | 439 | 439/439 | 441 | 0 |
 
 ## 7. Limitations
 
@@ -381,6 +379,12 @@ answer alone; both transactions were sent through the mixnet. Afterwards
   ([zns-mint #274](https://github.com/zcashme/zns-mint/issues/274)).
 - **One lightwalletd per network.** Testnet has one public server. It can
   withhold recent blocks; the answer then shows an older "verified to block N".
+- **A malicious lightwalletd can feed fake blocks.** seer-sync does not check
+  proof of work or note-tree roots, the registry's viewing key is public, and
+  the note-to-memo binding is a public hash, so fabricated Name Notes would be
+  accepted. This is caught when the name server's list disagrees (a refusal),
+  not when both servers lie the same way. Cross-checking a second,
+  independent lightwalletd is future work.
 - **The stream gets cut.** During long syncs `testnet.zec.rocks` resets the
   stream with HTTP/2 `ENHANCE_YOUR_CALM` (the server's "too many requests"),
   times out, or stalls with no error. The engine restarts from the last
@@ -411,8 +415,8 @@ answer alone; both transactions were sent through the mixnet. Afterwards
 - **How we found it.** Running both checks side by side on every vendored
   admission scenario. This was the only one where they differ.
 - **On the real chain.** No such transaction exists yet: both checks agree on
-  every Name Note transaction (testnet 33/33 on Dec 20, mainnet 441/441 on
-  Dec 19, 2026).
+  every Name Note transaction (Dec 20, 2026: testnet 34/34 at block 4,764,934,
+  mainnet 441/441 at block 3,695,703).
   The mint spends an anchor only for a claim
   ([zns-mint `main.rs` @ 55f0d12](https://github.com/zcashme/zns-mint/blob/55f0d1227c6ba0a1daf37bd4b60e73107e9634d8/mint/src/main.rs#L949-L965)),
   so such a transaction would mean a mint bug or a leaked registry key.

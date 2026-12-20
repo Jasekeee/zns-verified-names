@@ -6,7 +6,7 @@ A static site (no backend, no third-party requests) that shows what
 `zns-verifier` found, so anyone can see the idea without building Rust:
 
 - **Attack Lab.** Pick a mainnet name and a lie: address substitution, a
-  replayed old address, or a fake lookalike name. The left panel is what a
+  replayed old address, or an invented lookalike name. The left panel is what a
   lying name server says, the right panel is what the chain says and the
   verifier's verdict.
 - **Registry.** Every mainnet name as rebuilt from the chain with the
