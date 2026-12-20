@@ -18,7 +18,7 @@ screen.
 
 | | 1. Trust the server's list | 2. Private lookup over Nym | **3. This project** |
 |---|---|---|---|
-| Name server sees your IP | yes | no (Nym) | **no** (Nym) |
+| Name server sees your IP | yes, over a direct connection | no (Nym) | **no** (Nym) |
 | Name server sees which name you look up | no (whole list) | **yes** (one name per query) | **no** (whole list) |
 | A lying or hacked server can redirect your payment | **yes** | **yes** | **no**: the answer is checked against the chain; any disagreement is a refusal |
 | Works when the name server is down | no | no | **yes**, from the local registry |
@@ -31,7 +31,7 @@ which name you look up ([Limitations](#7-limitations)).
 |---|---|
 | **Zingo challenge** | Zcash Names in zingolib and zingo-cli: private lookups over Nym (`NetworkAccess::post`), send by name, names in payment history (reverse lookup), all checked against the chain. |
 | **Developer tool** | `zns-verifier`: a Rust crate and CLI that any wallet or interface (Zingo PC, Zingo mobile, an explorer) can put under its name lookups as a verification layer. |
-| **Proof** | A real testnet payment by name (below); every testnet (26/26) and mainnet (439/439) name verified against the chain; 0 disagreements between two independent rule checks. |
+| **Proof** | Two real testnet payments by name (below); every testnet (26/26) and mainnet (439/439) name verified against the chain; 0 disagreements between two independent rule checks. |
 
 Video: see the submission post. · Testnet payments by name:
 [`0c6cc102…a724`](#6-testing) (amsterdam.zec), [`fe5e909d…5467`](#6-testing)
