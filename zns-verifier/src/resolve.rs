@@ -174,6 +174,99 @@ pub fn resolve(
     }
 }
 
+impl Resolution {
+    /// Whether a wallet may pay this name without asking the user: verified
+    /// on chain and not a lookalike of an older name bound elsewhere.
+    pub fn safe_to_pay(&self) -> bool {
+        self.shadowed_by_older().is_empty()
+    }
+
+    /// Machine-readable answer for programs that call the CLI:
+    /// `{"ok": true, "safe_to_pay": ..., "address": ..., ...}`.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "ok": true,
+            "safe_to_pay": self.safe_to_pay(),
+            "name": self.record.name,
+            "address": self.record.address,
+            "txid": self.record.txid,
+            "height": self.record.height,
+            "last_action": self.record.last_action,
+            "expires_at": self.record.expires_at,
+            "claimed_at": self.claimed_at,
+            "verified_at_height": self.verified_at_height,
+            "resolver_agrees": self.resolver_agrees,
+            "lookalikes": self.lookalikes,
+            "older_lookalikes": self.shadowed_by_older(),
+        })
+    }
+}
+
+impl ResolveError {
+    /// Stable short code for programs (`not_registered`, `resolver_disagrees`, ...).
+    pub fn code(&self) -> &'static str {
+        match self {
+            ResolveError::InvalidName(_) => "invalid_name",
+            ResolveError::NotSynced => "not_synced",
+            ResolveError::NotRegistered { .. } => "not_registered",
+            ResolveError::ResolverKeyMismatch { .. } => "resolver_key_mismatch",
+            ResolveError::ResolverDisagrees { .. } => "resolver_disagrees",
+            ResolveError::Disputed { .. } => "disputed",
+            ResolveError::Local(_) => "local_error",
+        }
+    }
+
+    /// Machine-readable refusal: `{"ok": false, "code": ..., "message": ...}`
+    /// plus the details a wallet needs to explain it.
+    pub fn to_json(&self) -> serde_json::Value {
+        let mut v = serde_json::json!({
+            "ok": false,
+            "safe_to_pay": false,
+            "code": self.code(),
+            "message": self.to_string(),
+        });
+        let extra = match self {
+            ResolveError::NotRegistered {
+                name,
+                verified_at_height,
+                did_you_mean,
+            } => serde_json::json!({
+                "name": name,
+                "verified_at_height": verified_at_height,
+                "did_you_mean": did_you_mean,
+            }),
+            ResolveError::ResolverKeyMismatch { url } => serde_json::json!({ "resolver": url }),
+            ResolveError::ResolverDisagrees {
+                name,
+                fields,
+                chain,
+                resolver,
+            } => serde_json::json!({
+                "name": name,
+                "fields": fields,
+                "chain": chain,
+                "resolver_record": resolver,
+            }),
+            ResolveError::Disputed {
+                name,
+                txid,
+                engine,
+                zns_verify,
+            } => serde_json::json!({
+                "name": name,
+                "txid": txid,
+                "engine_admits": engine,
+                "zns_verify_admits": zns_verify,
+            }),
+            _ => serde_json::json!({}),
+        };
+        if let (Some(o), serde_json::Value::Object(e)) = (v.as_object_mut(), extra) {
+            o.extend(e);
+        }
+        v
+    }
+}
+
 fn did_you_mean_text(names: &[crate::similar::Lookalike]) -> String {
     if names.is_empty() {
         String::new()

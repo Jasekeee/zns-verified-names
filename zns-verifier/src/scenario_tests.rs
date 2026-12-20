@@ -402,3 +402,70 @@ fn offline_answers_carry_their_height_and_refuse_when_stale() {
         Err(LocalError::Stale { height: HEIGHT, .. })
     ));
 }
+
+#[tokio::test]
+async fn json_output_for_answers_and_refusals() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = local(&dir);
+    let (honest, _h1) = mock(Mode::Honest, fixture()).await;
+    let ok = resolve(&reg, "almatymeetup", snap(&honest).await.as_ref())
+        .unwrap()
+        .to_json();
+    assert_eq!(ok["ok"], true);
+    assert_eq!(ok["safe_to_pay"], true);
+    assert_eq!(ok["address"], fixture()[0].address);
+    assert_eq!(ok["txid"], fixture()[0].txid);
+    assert_eq!(ok["resolver_agrees"], true);
+
+    let (liar, _h2) = mock(evil(), fixture()).await;
+    let err = resolve(&reg, "almatymeetup", snap(&liar).await.as_ref())
+        .unwrap_err()
+        .to_json();
+    assert_eq!(err["ok"], false);
+    assert_eq!(err["safe_to_pay"], false);
+    assert_eq!(err["code"], "resolver_disagrees");
+    assert_eq!(err["fields"][0], "address");
+    assert_eq!(err["chain"]["address"], fixture()[0].address);
+    assert_eq!(err["resolver_record"]["address"], OTHER_ADDR);
+
+    let missing = resolve(&reg, "a1matymeetup", None).unwrap_err().to_json();
+    assert_eq!(missing["code"], "not_registered");
+    assert_eq!(missing["did_you_mean"][0]["name"], "almatymeetup");
+}
+
+#[tokio::test]
+async fn whois_flags_false_and_hidden_labels() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = local(&dir);
+    let almaty = fixture()[0].address.clone();
+
+    let plain = crate::whois::whois(&reg, &almaty, None).unwrap();
+    let names: Vec<_> = plain
+        .verified_names
+        .iter()
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(names, vec!["almatymeetup", "almatyvoter"]);
+    assert_eq!(plain.resolver_honest, None);
+
+    let (honest, _h1) = mock(Mode::Honest, fixture()).await;
+    let ok = crate::whois::whois(&reg, &almaty, snap(&honest).await.as_ref()).unwrap();
+    assert_eq!(ok.resolver_honest, Some(true));
+
+    // The liar moves almatymeetup to OTHER_ADDR: that address gets a false
+    // label, and almatymeetup goes missing from its real address.
+    let (liar, _h2) = mock(evil(), fixture()).await;
+    let s = snap(&liar).await;
+    let at_other = crate::whois::whois(&reg, OTHER_ADDR, s.as_ref()).unwrap();
+    assert_eq!(at_other.resolver_honest, Some(false));
+    assert_eq!(at_other.false_labels.len(), 1);
+    assert_eq!(at_other.false_labels[0].name, "almatymeetup");
+    assert_eq!(
+        at_other.false_labels[0].chain_address.as_deref(),
+        Some(almaty.as_str())
+    );
+    let at_real = crate::whois::whois(&reg, &almaty, s.as_ref()).unwrap();
+    assert_eq!(at_real.hidden, vec!["almatymeetup".to_string()]);
+    let json = serde_json::to_value(&at_other).unwrap();
+    assert_eq!(json["false_labels"][0]["name"], "almatymeetup");
+}

@@ -23,6 +23,7 @@ pub mod networks;
 pub mod remote;
 pub mod resolve;
 pub mod similar;
+pub mod whois;
 
 // Vendored engine: some read APIs (event log, paging) are kept for the
 // upcoming history and ownership-change features.
@@ -39,6 +40,7 @@ pub use networks::{ZnsNetwork, MAINNET, TESTNET};
 pub use remote::RemoteResolver;
 pub use remote::{snapshot_with, RemoteSnapshot};
 pub use resolve::{resolve, Resolution, ResolveError};
+pub use whois::{whois, FalseLabel, WhoisReport};
 
 /// Network used by the vendored registry's own unit tests.
 #[cfg(test)]

@@ -14,7 +14,7 @@ use std::time::Duration;
 use clap::{Parser, Subcommand};
 use zns_verifier::audit::{audit, EntryStatus};
 use zns_verifier::networks::{by_name, ZnsNetwork};
-use zns_verifier::{resolve, LocalRegistry, RemoteResolver, ResolveError};
+use zns_verifier::{resolve, whois, LocalRegistry, RemoteResolver, ResolveError};
 
 #[derive(Parser)]
 #[command(
@@ -87,6 +87,9 @@ enum Cmd {
         /// (its full list is fetched; the address is never sent).
         #[arg(long)]
         resolver: Option<String>,
+        /// Print the result as JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -244,7 +247,8 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             match resolve(&local, &name, snapshot.as_ref()) {
                 Ok(r) => {
                     if json {
-                        println!("{}", serde_json::to_string_pretty(&r)?);
+                        println!("{}", serde_json::to_string_pretty(&r.to_json())?);
+                        return Ok(ExitCode::SUCCESS);
                     } else {
                         println!("{}", r.record.address);
                         eprintln!(
@@ -283,7 +287,9 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     | ResolveError::InvalidName(_)
                     | ResolveError::Disputed { .. }),
                 ) => {
-                    if let ResolveError::ResolverDisagrees {
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&e.to_json())?);
+                    } else if let ResolveError::ResolverDisagrees {
                         name,
                         chain,
                         resolver,
@@ -306,33 +312,32 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 Err(e) => Err(e.into()),
             }
         }
-        Cmd::Whois { address, resolver } => {
-            let chain = local.by_address(&address)?;
-            let Some(url) = resolver.filter(|_| !cli.offline) else {
-                if chain.is_empty() {
+        Cmd::Whois {
+            address,
+            resolver,
+            json,
+        } => {
+            let snapshot = match resolver.filter(|_| !cli.offline) {
+                None => None,
+                Some(url) => Some(RemoteResolver::new(url, timeout).snapshot().await?),
+            };
+            let report = whois(&local, &address, snapshot.as_ref())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else if report.resolver.is_some() {
+                show::whois(&report);
+            } else {
+                if report.verified_names.is_empty() {
                     println!("(no names bound to this address)");
                 }
-                for r in chain {
+                for r in &report.verified_names {
                     println!("{} (block {}, {})", r.name, r.height, r.last_action);
                 }
-                return Ok(ExitCode::SUCCESS);
-            };
-            let snapshot = RemoteResolver::new(url, timeout).snapshot().await?;
-            let served: Vec<_> = snapshot
-                .records
-                .iter()
-                .filter(|r| r.address == address)
-                .cloned()
-                .collect();
-            let real = served
-                .iter()
-                .map(|s| local.get(&s.name))
-                .collect::<Result<Vec<_>, _>>()?;
-            let honest = show::whois(&address, &snapshot.url, &served, &chain, &real);
-            Ok(if honest {
-                ExitCode::SUCCESS
-            } else {
+            }
+            Ok(if report.resolver_honest == Some(false) {
                 ExitCode::from(1)
+            } else {
+                ExitCode::SUCCESS
             })
         }
     }
@@ -452,43 +457,28 @@ mod show {
 
     /// Names a resolver attaches to `address`, against the chain. Returns
     /// whether they agree.
-    pub fn whois(
-        address: &str,
-        url: &str,
-        served: &[Record],
-        chain: &[Record],
-        real: &[Option<Record>],
-    ) -> bool {
+    pub fn whois(report: &zns_verifier::WhoisReport) {
         let p = Paint::new();
-        let names = |rs: &[Record]| -> Vec<String> {
-            rs.iter().map(|r| format!("{}.zec", r.name)).collect()
-        };
-        let false_labels: Vec<&Record> = served
-            .iter()
-            .filter(|s| !chain.iter().any(|c| c.name == s.name))
-            .collect();
-        let hidden: Vec<&Record> = chain
-            .iter()
-            .filter(|c| !served.iter().any(|s| s.name == c.name))
-            .collect();
+        let url = report.resolver.as_deref().unwrap_or("?");
         println!();
-        println!("  address  {}", p.bold(&addr(address)));
+        println!("  address  {}", p.bold(&addr(&report.address)));
         rule(
             &p,
             &format!("A wallet that trusts the name server ({url}) labels it"),
         );
-        if served.is_empty() {
+        if report.resolver_labels.is_empty() {
             println!("  (no name)");
         }
-        for n in names(served) {
-            let bad = false_labels.iter().any(|f| format!("{}.zec", f.name) == n);
-            println!("  {}", if bad { p.red(&n) } else { n });
+        for n in &report.resolver_labels {
+            let bad = report.false_labels.iter().any(|f| &f.name == n);
+            let label = format!("{n}.zec");
+            println!("  {}", if bad { p.red(&label) } else { label });
         }
         rule(&p, "zns-verifier: names the chain binds to this address");
-        if chain.is_empty() {
+        if report.verified_names.is_empty() {
             println!("  {}", p.green("no name is bound to this address"));
         }
-        for c in chain {
+        for c in &report.verified_names {
             println!(
                 "  {}  {}",
                 p.green(&format!("{}.zec", c.name)),
@@ -496,18 +486,15 @@ mod show {
             );
         }
         rule(&p, "verdict");
-        let honest = false_labels.is_empty() && hidden.is_empty();
-        if honest {
+        if report.resolver_honest == Some(true) {
             println!("  {}  the server's labels match the chain", p.green("OK"));
         }
-        for f in &false_labels {
-            let owner = served
-                .iter()
-                .zip(real)
-                .find(|(s, _)| s.name == f.name)
-                .and_then(|(_, r)| r.as_ref())
-                .map_or("is not registered at all".to_string(), |r| {
-                    format!("belongs to {}", addr(&r.address))
+        for f in &report.false_labels {
+            let owner = f
+                .chain_address
+                .as_ref()
+                .map_or("is not registered at all".to_string(), |a| {
+                    format!("belongs to {}", addr(a))
                 });
             println!(
                 "  {}  {}.zec is NOT this address. On chain it {owner}.",
@@ -521,15 +508,14 @@ mod show {
                 )
             );
         }
-        for h in &hidden {
+        for h in &report.hidden {
             println!(
                 "  {}  the server hides {}.zec, which the chain binds here",
                 p.yellow("HIDDEN"),
-                h.name
+                h
             );
         }
         println!();
-        honest
     }
 }
 
