@@ -1,0 +1,40 @@
+{
+  "schema": "zns-sentinel.proof/v1",
+  "name": "rickmanelius.zec",
+  "record": {
+    "address": "u1ntr3qdu4v7gjsmnaxanm04r3wymp0f3ylj4ja0emzrlwhuavestjuv5efskz67zr8m6zdq2gsvgv77c894c9r62z4d89fmm9r5njxega",
+    "last_action": "claim",
+    "height": 3575873,
+    "txid": "520c606a8a5e81be42df1c406ea70d8b263827d2081060e5eb08c1473e5e5b98",
+    "claimed_at": 3575873,
+    "expires_at": "none"
+  },
+  "safe_to_pay": true,
+  "admission_checks": {
+    "zns_resolver_engine": true,
+    "zns_verify_authorized_transition": true
+  },
+  "name_server_status": "verified",
+  "explorer": "https://mainnet.zcashexplorer.app/transactions/520c606a8a5e81be42df1c406ea70d8b263827d2081060e5eb08c1473e5e5b98",
+  "snapshot": {
+    "network": "mainnet",
+    "block": 3695828,
+    "checked_at": "2026-12-20T06:30:47+00:00",
+    "name_server": "https://main.zcashnames.com",
+    "registry_key_matches_pinned": true,
+    "name_note_transactions": 441,
+    "disputed": [],
+    "cross_check": {
+      "servers": [
+        "https://zec.rocks:443",
+        "https://us.zec.stardust.rest:443"
+      ],
+      "height": 3695828,
+      "block_hash": "00000000003d5ab0ae8c2464db37e6158849feec9c529359a3ccd59b59962d86",
+      "transactions": 441,
+      "agrees": true
+    },
+    "produced_by": "zns-verifier (https://github.com/Jasekeee/zns-verified-names)",
+    "note": "A saved snapshot, not a live lookup. Values are what zns-verifier found at this block. To check the chain yourself, run zns-verifier."
+  }
+}

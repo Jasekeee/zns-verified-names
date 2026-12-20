@@ -1,134 +1,285 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ZNS Sentinel: verified Zcash Names</title>
-<meta name="description" content="Nym protects who you're looking up. We verify who you're paying. Zcash Names checked against the chain by zns-verifier.">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Cpath d=%22M8 1l7 7-7 7-7-7z%22 fill=%22%23f4b728%22/%3E%3C/svg%3E">
+<title>ZNS Sentinel: check a Zcash name against the chain</title>
+<meta name="description" content="Check any Zcash name (alice.zec) against the Zcash blockchain, not a name server. Every mainnet name, verified by zns-verifier, with a downloadable proof.">
+<meta name="theme-color" content="#F5EFE1">
+<meta property="og:type" content="website">
+<meta property="og:title" content="ZNS Sentinel: Nym protects who you're looking up. We verify who you're paying.">
+<meta property="og:description" content="Every Zcash mainnet name checked against the chain by zns-verifier. Certificates of verification, downloadable proofs and a simulated attack lab.">
+<meta property="og:image" content="https://jasekeee.github.io/zns-verified-names/sentinel/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:url" content="https://jasekeee.github.io/zns-verified-names/sentinel/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="data/meta.json" as="fetch" crossorigin>
 <link rel="stylesheet" href="style.css">
+<script>
+  // Theme before first paint: saved choice, else the system setting.
+  (function () {
+    try {
+      var t = localStorage.getItem("theme") || "light"; // ivory first; "midnight" is the alternative
+      document.documentElement.dataset.theme = t;
+    } catch (e) {}
+  })();
+</script>
 </head>
 <body>
-<header class="top">
-  <div class="brand">
-    <span class="logo" aria-hidden="true">◆</span>
-    <span class="brand-name">ZNS Sentinel</span>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="nav">
+  <div class="wrap nav-in">
+    <a class="brand" href="#/" aria-label="ZNS Sentinel home">
+      <svg class="brand-mark" viewBox="-16 -16 32 32" aria-hidden="true"><circle r="14.5" fill="none" stroke="currentColor" stroke-width="1.3"/><circle r="11.6" fill="none" stroke="currentColor" stroke-width=".6"/><ellipse rx="9.6" ry="3.6" fill="none" stroke="currentColor" stroke-width=".55" transform="rotate(0)"/><ellipse rx="9.6" ry="3.6" fill="none" stroke="currentColor" stroke-width=".55" transform="rotate(30)"/><ellipse rx="9.6" ry="3.6" fill="none" stroke="currentColor" stroke-width=".55" transform="rotate(60)"/><ellipse rx="9.6" ry="3.6" fill="none" stroke="currentColor" stroke-width=".55" transform="rotate(90)"/><ellipse rx="9.6" ry="3.6" fill="none" stroke="currentColor" stroke-width=".55" transform="rotate(120)"/><ellipse rx="9.6" ry="3.6" fill="none" stroke="currentColor" stroke-width=".55" transform="rotate(150)"/><circle r="2" fill="currentColor"/></svg>
+      <span>ZNS Sentinel</span>
+    </a>
+    <nav class="nav-links" aria-label="Sections">
+      <a href="#/lab" data-nav="lab">Attack lab</a>
+      <a href="#/registry" data-nav="registry">Registry</a>
+      <a href="#/developers" data-nav="developers">Developers</a>
+      <a href="#/api" data-nav="api">API</a>
+      <a href="#/findings" data-nav="findings">Findings</a>
+    </nav>
+    <div class="nav-tools">
+      <button class="kbd-btn" id="open-palette" type="button" title="Search names (Command K)">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M13.2 13.2L17 17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <span class="kbd-label">Search</span><kbd>⌘K</kbd>
+      </button>
+      <button class="icon-btn" id="theme" type="button" aria-label="Switch theme">
+        <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.6" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M10 1.8v2.2M10 16v2.2M1.8 10h2.2M16 10h2.2M4.2 4.2l1.6 1.6M14.2 14.2l1.6 1.6M4.2 15.8l1.6-1.6M14.2 5.8l1.6-1.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M16.5 12.4A7 7 0 017.6 3.5a7 7 0 108.9 8.9z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+      </button>
+    </div>
   </div>
-  <nav class="tabs" role="tablist">
-    <button role="tab" data-tab="lab" aria-selected="true">Attack Lab</button>
-    <button role="tab" data-tab="registry" aria-selected="false">Registry</button>
-    <button role="tab" data-tab="findings" aria-selected="false">Findings</button>
-  </nav>
 </header>
 
-<section class="hero">
-  <p class="what">Zcash Names (ZNS) turn a name like <span class="mono">alice.zec</span> into a Zcash address, so you can pay a name instead of a 200-character string.</p>
-  <h1>Nym protects who you're looking up.<br><span class="gold">We verify who you're paying.</span></h1>
-  <div id="status" class="status" aria-live="polite">Saved report: 439/439 mainnet names verified on-chain, block 3,695,828, 2026-12-20 06:30:47 UTC. Confirmed by 2 lightwalletd servers (zec.rocks, us.zec.stardust.rest) at block 3,695,828: all 441 Name Note transactions and the block hash match.</div>
-</section>
+<main id="main">
+<!-- ============================== HOME ============================== -->
+<div id="view-home" class="view">
+  <section class="hero" aria-labelledby="hero-title">
+    <svg class="hero-rosette" id="hero-rosette" viewBox="-450 -450 900 900" aria-hidden="true"></svg>
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <p class="lede-top">Zcash Names turn <span class="mono">alice.zec</span> into a Zcash address, so people pay a name instead of a 200-character string.</p>
+        <h1 id="hero-title">Nym protects who you're looking&nbsp;up. We verify who you're&nbsp;paying.</h1>
 
-<main>
-  <!-- ATTACK LAB -->
-  <section id="tab-lab" class="tab" role="tabpanel">
-    <p class="tab-caption">Attack Lab: pick a name and a lie; see what a server-trusting wallet would pay and what the verifier says.</p>
-    <div class="sim-banner">
-      <strong>Simulation, precomputed by the real Rust verifier.</strong>
-      A local name server was made to lie; <code>zns-verifier</code> was run against it for every mainnet name.
-      This page only shows the saved results. Your browser does not check the chain and does not use Nym.
+        <p class="status" id="status" role="status"><span class="ok-word">439 of 439</span> verified<span class="sep" aria-hidden="true">·</span>block 3,695,828<span class="sep" aria-hidden="true">·</span>2 servers concur</p>
+
+        <form class="check" id="check-form" role="search" autocomplete="off">
+          <label class="sr-only" for="check-input">Check a Zcash name</label>
+          <div class="check-box">
+            <input id="check-input" class="check-input" type="text" spellcheck="false"
+                   placeholder="Check a Zcash name" role="combobox" aria-autocomplete="list"
+                   aria-expanded="false" aria-controls="check-list">
+            <span class="check-suffix" aria-hidden="true">.zec</span>
+            <button class="check-go" type="submit">Check</button>
+          </div>
+          <ul class="suggest" id="check-list" role="listbox" aria-label="Matching names" hidden></ul>
+          <p class="check-hint">Try <a href="#/name/wallet">wallet</a>, <a href="#/name/zecsy">zecsy</a> or <a href="#/name/privacy">privacy</a>. Press <kbd>⌘K</kbd> anywhere.<br>Or <a href="#/lab/wallet/substitute">watch a lying name server get blocked</a>.</p>
+        </form>
+      </div>
+
+      <div class="hero-receipt">
+        <div id="receipt-slot" aria-live="polite"></div>
+        <div class="receipt-actions" id="receipt-actions">
+          <button type="button" class="btn" data-act="copy">Copy address</button>
+          <a class="btn" data-act="download" href="api/v1/names/wallet.json" download>Download proof (JSON)</a>
+          <button type="button" class="btn" data-act="share">Share link</button>
+        </div>
+      </div>
     </div>
+  </section>
 
-    <div class="verify-yourself">
-      <h2>Verify it yourself</h2>
-      <p>These results come from a real tool. Run it against the chain yourself (needs Rust; the first build takes a few minutes; testnet, read-only, no keys):</p>
-<pre><code>git clone --recursive https://github.com/Jasekeee/zns-verified-names
-cd zns-verified-names
-make demo-fast</code></pre>
-      <p>Real testnet payments by name, made with the Zingo wallet fork after the name was checked on chain and sent over Nym:
-        <a class="mono" href="https://testnet.zcashexplorer.app/transactions/0c6cc10237798d6ec2bfab260bc505cd307b8c5caf2cc5ad925ff5fe0028a724" target="_blank" rel="noopener">0c6cc102…a724 ↗</a> (amsterdam.zec),
-        <a class="mono" href="https://testnet.zcashexplorer.app/transactions/fe5e909d0524dc1e9cf7ced1ac444e60cd60491e13359bd0b4d30289b24a5467" target="_blank" rel="noopener">fe5e909d…5467 ↗</a> (almatymeetup.zec).</p>
+  <section class="sec" id="sec-lab" aria-labelledby="lab-title">
+    <div class="wrap">
+      <div class="sec-head">
+        <p class="sec-no">Section I</p>
+        <div><h2 id="lab-title">Attack lab</h2>
+          <p>A name server lies. Watch what a wallet that trusts it would pay, and what zns-verifier does instead.</p></div>
+      </div>
+      <p class="sim-note"><strong>Simulation, precomputed by the real Rust verifier.</strong> A local name server was made to lie; zns-verifier was run against it for every mainnet name (880 runs, all refused). This page replays the saved results. Your browser does not check the chain and does not use Nym.</p>
+
+      <div class="lab">
+        <div class="lab-controls">
+          <label class="field">
+            <span>Name</span>
+            <input id="lab-name" type="text" list="all-names" spellcheck="false" value="wallet">
+          </label>
+          <div class="seg" role="radiogroup" aria-label="Attack">
+            <button type="button" role="radio" aria-checked="true" data-scenario="substitute">Address substitution</button>
+            <button type="button" role="radio" aria-checked="false" data-scenario="replay">Replay old address</button>
+            <button type="button" role="radio" aria-checked="false" data-scenario="fake">Invented name</button>
+          </div>
+          <button type="button" class="btn primary" id="lab-run">Run attack</button>
+        </div>
+        <p class="lab-help" id="lab-help"></p>
+
+        <figure class="diagram">
+          <svg id="diagram" viewBox="0 0 760 224" role="img" aria-labelledby="diagram-desc">
+            <desc id="diagram-desc">The wallet asks the name server for an address, then checks it against the Zcash chain before paying.</desc>
+            <path id="ln-server" class="ln" d="M164 112 C 310 112, 340 50, 490 50"/>
+            <path id="ln-chain" class="ln" d="M164 112 C 310 112, 340 174, 490 174"/>
+            <g class="node" id="n-wallet" transform="translate(100 112)">
+              <rect x="-64" y="-34" width="128" height="68"/><rect class="inner" x="-60" y="-30" width="120" height="60"/>
+              <text y="-4">Wallet</text><text class="sub" y="16">zns-verifier</text>
+            </g>
+            <g class="node" id="n-server" transform="translate(580 50)">
+              <rect class="outer" x="-90" y="-30" width="180" height="60"/><rect class="inner" x="-86" y="-26" width="172" height="52"/>
+              <text y="-3">Name server</text><text class="sub" y="16">lying, simulated</text>
+            </g>
+            <g class="node chain" id="n-chain" transform="translate(580 174)">
+              <rect class="outer" x="-90" y="-30" width="180" height="60"/><rect class="inner" x="-86" y="-26" width="172" height="52"/>
+              <text y="-3">Zcash chain</text><text class="sub" y="16">Name Notes, pinned key</text>
+            </g>
+            <circle id="pkt" r="6" cx="164" cy="112" opacity="0"/>
+            <g id="verdict" opacity="0" transform="translate(100 196)">
+              <rect x="-74" y="-16" width="148" height="32"/>
+              <text y="5">Blocked</text>
+            </g>
+          </svg>
+          <figcaption class="diagram-cap" id="diagram-cap">Pick an attack and press Run attack.</figcaption>
+        </figure>
+
+        <div class="lab-panels">
+          <article class="panel" id="panel-server" aria-labelledby="ps-h"><h3 id="ps-h">What the name server says</h3><div class="panel-body"></div></article>
+          <article class="panel" id="panel-chain" aria-labelledby="pc-h"><h3 id="pc-h">What the chain says</h3><div class="panel-body"></div></article>
+        </div>
+      </div>
     </div>
+  </section>
 
-    <form id="lab-form" class="search" autocomplete="off">
-      <label for="lab-name" class="sr">Zcash name</label>
-      <input id="lab-name" list="names" placeholder="Type a name, e.g. wallet" spellcheck="false">
-      <span class="suffix">.zec</span>
-      <datalist id="names"></datalist>
-    </form>
-
-    <div class="attacks" role="group" aria-label="Attack scenarios">
-      <button class="atk" data-scenario="substitute">Simulate address substitution</button>
-      <button class="atk" data-scenario="replay">Replay old address</button>
-      <button class="atk" data-scenario="fake">Invented name</button>
+  <section class="sec" id="sec-developers" aria-labelledby="dev-title">
+    <div class="wrap">
+      <div class="sec-head">
+        <p class="sec-no">Section II</p>
+        <div><h2 id="dev-title">Developers</h2>
+          <p>Put the check under any wallet's name lookups. The crate and CLI are in <a href="https://github.com/Jasekeee/zns-verified-names">zns-verified-names</a>; these are the README's examples.</p></div>
+      </div>
+      <div class="code-tabs">
+        <div class="tabs" role="tablist" aria-label="Language">
+          <button type="button" role="tab" id="t-rust" aria-controls="p-rust" aria-selected="true">Rust</button>
+          <button type="button" role="tab" id="t-ts" aria-controls="p-ts" aria-selected="false" tabindex="-1">TypeScript</button>
+          <button type="button" role="tab" id="t-cli" aria-controls="p-cli" aria-selected="false" tabindex="-1">CLI</button>
+        </div>
+        <div class="code-panel" role="tabpanel" id="p-rust" aria-labelledby="t-rust" tabindex="0"></div>
+        <div class="code-panel" role="tabpanel" id="p-ts" aria-labelledby="t-ts" tabindex="0" hidden></div>
+        <div class="code-panel" role="tabpanel" id="p-cli" aria-labelledby="t-cli" tabindex="0" hidden></div>
+      </div>
     </div>
-    <p id="scenario-note" class="note"></p>
+  </section>
 
-    <div class="panels">
-      <article class="panel server" id="panel-server">
-        <h2><span class="dot"></span>Server response</h2>
-        <div class="panel-body"></div>
+  <section class="sec" id="sec-api" aria-labelledby="api-title">
+    <div class="wrap api-grid">
+      <div>
+        <div class="sec-head">
+          <p class="sec-no">Section III</p>
+          <div><h2 id="api-title">Public read-only API</h2>
+            <p>Static JSON files, one per name, from the same zns-verifier report. No keys, no rate limits, no tracking. It is a <strong>snapshot at block <span class="mono" id="api-block">3,695,828</span></strong>, not a live lookup.</p></div>
+        </div>
+        <dl class="endpoints">
+          <div><dt class="mono">GET api/v1/index.json</dt><dd>Snapshot metadata and every name with its address, block and Name Note transaction.</dd></div>
+          <div><dt class="mono">GET api/v1/names/&lt;name&gt;.json</dt><dd>One proof: record, both admission checks, name server status, cross-check, explorer link.</dd></div>
+        </dl>
+      </div>
+      <div class="code-panel" id="api-code"></div>
+    </div>
+  </section>
+
+  <section class="sec" id="sec-findings" aria-labelledby="f-title">
+    <div class="wrap">
+      <div class="sec-head">
+        <p class="sec-no">Section IV</p>
+        <div><h2 id="f-title">Findings</h2>
+          <p>Where the two implementations of the admission rules disagree.</p></div>
+      </div>
+      <article class="finding">
+        <p class="finding-tag">F1. Found on a test scenario. Not seen on chain yet.</p>
+        <h3>The reference name server and zns-verify disagree on one admission rule</h3>
+        <div class="finding-body">
+          <p><strong>What.</strong> A transaction that updates a name (or releases, sells, lists, auctions, delists it) by spending the name's live tip <em>and also</em> a live claim anchor.</p>
+          <ul>
+            <li><a href="https://github.com/zcashme/zns-verify/blob/9824587172bd4179ea92b7a60866858904cad3a2/src/authority.rs#L40-L44">zns-verify 0.4.0 <code>authorized_transition</code></a> requires such a transaction to reveal no live anchor, so it rejects it.</li>
+            <li>The zns-resolver engine admits it by design: its test <a href="https://github.com/zcashme/zns-resolver/blob/b5a1ccb78eafe4c3b360f98611906d128496bc08/src/registry/core.rs#L1923-L1926"><code>an_update_that_also_spends_an_anchor_is_admitted</code></a> says spending the name's tip is the proof the mint made it.</li>
+          </ul>
+          <p><strong>How we found it.</strong> zns-verifier runs both checks side by side on every name transaction and on every admission scenario in the vendored tests. This test scenario was the only place they differ.</p>
+          <p><strong>On the real chain.</strong> No such transaction exists yet. <span id="finding-numbers">Both checks agree on all 441 mainnet Name Note transactions (0 disputed) at block 3,695,828.</span></p>
+          <p><strong>Why it matters.</strong> The mint spends an anchor only for a claim (<a href="https://github.com/zcashme/zns-mint/blob/55f0d1227c6ba0a1daf37bd4b60e73107e9634d8/mint/src/main.rs#L949-L965">zns-mint</a>), so such a transaction would mean a mint bug or a leaked registry key: exactly when a verifier is needed. Wallets that follow the server would accept the new binding and wallets that use zns-verify would not, so one name would pay different addresses in different wallets. zns-verifier does not pick a side: the record is marked <em>disputed</em> and payments to it are refused, with the reason.</p>
+        </div>
       </article>
-      <article class="panel chain" id="panel-chain">
-        <h2><span class="dot"></span>Verified on-chain</h2>
-        <div class="panel-body"></div>
-      </article>
     </div>
   </section>
+</div>
 
-  <!-- REGISTRY -->
-  <section id="tab-registry" class="tab" role="tabpanel" hidden>
-    <p class="tab-caption">Registry: every mainnet name rebuilt from the chain, with its Name Note transaction and both rule checks.</p>
-    <div class="reg-head">
-      <div id="reg-summary" class="reg-summary"></div>
-      <input id="reg-search" class="reg-search" placeholder="Search names or addresses" spellcheck="false" autocomplete="off">
+<!-- ============================== REGISTRY ============================== -->
+<div id="view-registry" class="view" hidden>
+  <section class="sec first">
+    <div class="wrap">
+      <div class="sec-head">
+        <p class="sec-no">Schedule A</p>
+        <div><h1 class="h-page">Registry</h1>
+          <p id="reg-sub">Every mainnet name, rebuilt from the chain with the registry's pinned viewing key.</p></div>
+      </div>
+      <div class="reg-tools">
+        <label class="field grow"><span class="sr-only">Filter names</span>
+          <input id="reg-search" type="search" placeholder="Filter by name or address" spellcheck="false"></label>
+        <div class="seg" role="radiogroup" aria-label="Last action" id="reg-filter">
+          <button type="button" role="radio" aria-checked="true" data-f="all">All</button>
+          <button type="button" role="radio" aria-checked="false" data-f="claim">Claims</button>
+          <button type="button" role="radio" aria-checked="false" data-f="update">Updates</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="reg">
+          <caption class="sr-only">Mainnet names and their on-chain records</caption>
+          <thead><tr>
+            <th scope="col" aria-sort="ascending"><button type="button" data-sort="name">Name</button></th>
+            <th scope="col" class="hide-s">Address</th>
+            <th scope="col" aria-sort="none"><button type="button" data-sort="height">Block</button></th>
+            <th scope="col" class="hide-s" aria-sort="none"><button type="button" data-sort="action">Last action</button></th>
+            <th scope="col" class="hide-m">Name Note tx</th>
+            <th scope="col">Checks</th>
+          </tr></thead>
+          <tbody id="reg-body"></tbody>
+        </table>
+      </div>
+      <p class="reg-count" id="reg-count"></p>
     </div>
-    <p class="note">Every mainnet name as rebuilt from the chain by <code>zns-verifier</code> with the registry's pinned viewing key.
-      The search runs on this saved list in your browser; nothing is sent anywhere.</p>
-    <div class="table-wrap">
-      <table class="reg">
-        <thead><tr><th>Name</th><th>Address</th><th>Block</th><th>Name Note tx</th><th>Checks</th></tr></thead>
-        <tbody id="reg-body"></tbody>
-      </table>
-    </div>
-    <dialog id="card" class="card">
-      <form method="dialog"><button class="close" aria-label="Close">×</button></form>
-      <div id="card-body"></div>
-    </dialog>
   </section>
-
-  <!-- FINDINGS -->
-  <section id="tab-findings" class="tab" role="tabpanel" hidden>
-    <p class="tab-caption">Findings: where the two independent rule checks disagree, and why it matters.</p>
-    <article class="finding">
-      <div class="finding-tag">F1 · found on a test scenario · not seen on chain yet</div>
-      <h2>The reference name server and zns-verify disagree on one admission rule</h2>
-      <p><strong>What.</strong> A transaction that updates a name (or releases, sells, lists, auctions, delists it)
-        by spending the name's live tip <em>and also</em> a live claim anchor.</p>
-      <ul>
-        <li><a href="https://github.com/zcashme/zns-verify/blob/9824587172bd4179ea92b7a60866858904cad3a2/src/authority.rs#L40-L44" rel="noopener">zns-verify 0.4.0 <code>authorized_transition</code></a>
-          requires such a transaction to reveal no live anchor, so it <span class="red">rejects</span> it.</li>
-        <li>The zns-resolver engine <span class="green">admits</span> it by design: its test
-          <a href="https://github.com/zcashme/zns-resolver/blob/b5a1ccb78eafe4c3b360f98611906d128496bc08/src/registry/core.rs#L1923-L1926" rel="noopener"><code>an_update_that_also_spends_an_anchor_is_admitted</code></a>
-          says spending the name's tip is the proof the mint made it.</li>
-      </ul>
-      <p><strong>How we found it.</strong> zns-verifier runs both checks side by side on every name transaction and on every
-        admission scenario in the vendored tests. This test scenario was the only place they differ.</p>
-      <p><strong>On the real chain.</strong> No such transaction exists yet. <span id="finding-numbers">Both checks agree on all 441 mainnet Name Note transactions (0 disputed), block 3,695,828, 2026-12-20 06:30:47 UTC.</span></p>
-      <p><strong>Why it matters.</strong> The mint spends an anchor only for a claim
-        (<a href="https://github.com/zcashme/zns-mint/blob/55f0d1227c6ba0a1daf37bd4b60e73107e9634d8/mint/src/main.rs#L949-L965" rel="noopener">zns-mint</a>),
-        so such a transaction would mean a mint bug or a leaked registry key: exactly when a verifier is needed.
-        Wallets that follow the server would accept the new binding and wallets that use zns-verify would not, so one name
-        would pay different addresses in different wallets. zns-verifier does not pick a side: the record is marked
-        <em>disputed</em> and payments to it are refused, with the reason.</p>
-    </article>
-  </section>
+</div>
 </main>
 
+<div class="drawer" id="drawer" hidden>
+  <div class="drawer-scrim" data-close></div>
+  <div class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+    <div class="drawer-head"><h2 id="drawer-title">Proof</h2><button type="button" class="icon-btn" data-close aria-label="Close">✕</button></div>
+    <div id="drawer-body"></div>
+  </div>
+</div>
+
+<div class="palette" id="palette" hidden>
+  <div class="palette-scrim" data-close></div>
+  <div class="palette-box" role="dialog" aria-modal="true" aria-label="Search names">
+    <input id="palette-input" type="text" placeholder="Search 439 names, or jump to a section" spellcheck="false"
+           role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list">
+    <ul id="palette-list" role="listbox" aria-label="Results"></ul>
+    <p class="palette-foot"><kbd>↑</kbd> <kbd>↓</kbd> to move, <kbd>Enter</kbd> to open, <kbd>Esc</kbd> to close</p>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<datalist id="all-names"></datalist>
+
 <footer class="foot">
-  <p>Built on <a href="https://github.com/Jasekeee/zns-verified-names" rel="noopener">zns-verified-names</a>:
-    the <code>zns-verifier</code> crate and a zingolib fork for Zingo. Data: <span id="foot-data">zns-verifier report for mainnet, block 3,695,828, 2026-12-20 06:30:47 UTC, name server https://main.zcashnames.com</span>.</p>
-  <p class="muted">This page loads only its own files: no fonts, trackers or third-party requests.
-    Links to the block explorer leave this site.</p>
+  <div class="wrap colophon">
+    <svg class="colo-mark" viewBox="-16 -16 32 32" aria-hidden="true"><circle r="14.5" fill="none" stroke="currentColor" stroke-width="1.1"/><circle r="11.6" fill="none" stroke="currentColor" stroke-width=".5"/><ellipse rx="9.6" ry="3.6" fill="none" stroke="currentColor" stroke-width=".5" transform="rotate(0)"/><ellipse rx="9.6" ry="3.6" fill="none" stroke="currentColor" stroke-width=".5" transform="rotate(30)"/><ellipse rx="9.6" ry="3.6" fill="none" stroke="currentColor" stroke-width=".5" transform="rotate(60)"/><ellipse rx="9.6" ry="3.6" fill="none" stroke="currentColor" stroke-width=".5" transform="rotate(90)"/><ellipse rx="9.6" ry="3.6" fill="none" stroke="currentColor" stroke-width=".5" transform="rotate(120)"/><ellipse rx="9.6" ry="3.6" fill="none" stroke="currentColor" stroke-width=".5" transform="rotate(150)"/><circle r="1.8" fill="currentColor"/></svg>
+    <p class="colo-line">Built by Jake Medetkhan<span class="sep" aria-hidden="true">·</span><a href="https://github.com/Jasekeee">GitHub</a><span class="sep" aria-hidden="true">·</span><a href="https://github.com/Jasekeee/zns-verified-names">Repo</a><span class="sep" aria-hidden="true">·</span><span id="foot-block">Data snapshot block 3,695,828</span></p>
+    <p class="colo-note" id="foot-data">From the zns-verifier report for mainnet of 20 Dec 2026, 06:30 UTC; name server main.zcashnames.com.</p>
+    <p class="colo-note">Set in the reader's own serif with JetBrains Mono. This page makes no third-party requests; links to the block explorer leave this site.</p>
+  </div>
 </footer>
-<script src="app.js"></script>
+<script src="app.js" defer></script>
 </body>
 </html>

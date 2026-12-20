@@ -1,0 +1,40 @@
+{
+  "schema": "zns-sentinel.proof/v1",
+  "name": "bitcoin.zec",
+  "record": {
+    "address": "u1we425zmp8rra9w9zaz4n2k297a90wuxd97w6dy9q3ne7229l6nccluyw04c2r2zhz5a5j9q7wlnqxjsg4elfd6c7m977y7gx85ug9ep0",
+    "last_action": "claim",
+    "height": 3575837,
+    "txid": "20e2cf1d5a5e6aae597d5c43a66de9e86d1a65fd6893c035a629440c7733d07f",
+    "claimed_at": 3575837,
+    "expires_at": "none"
+  },
+  "safe_to_pay": true,
+  "admission_checks": {
+    "zns_resolver_engine": true,
+    "zns_verify_authorized_transition": true
+  },
+  "name_server_status": "verified",
+  "explorer": "https://mainnet.zcashexplorer.app/transactions/20e2cf1d5a5e6aae597d5c43a66de9e86d1a65fd6893c035a629440c7733d07f",
+  "snapshot": {
+    "network": "mainnet",
+    "block": 3695828,
+    "checked_at": "2026-12-20T06:30:47+00:00",
+    "name_server": "https://main.zcashnames.com",
+    "registry_key_matches_pinned": true,
+    "name_note_transactions": 441,
+    "disputed": [],
+    "cross_check": {
+      "servers": [
+        "https://zec.rocks:443",
+        "https://us.zec.stardust.rest:443"
+      ],
+      "height": 3695828,
+      "block_hash": "00000000003d5ab0ae8c2464db37e6158849feec9c529359a3ccd59b59962d86",
+      "transactions": 441,
+      "agrees": true
+    },
+    "produced_by": "zns-verifier (https://github.com/Jasekeee/zns-verified-names)",
+    "note": "A saved snapshot, not a live lookup. Values are what zns-verifier found at this block. To check the chain yourself, run zns-verifier."
+  }
+}

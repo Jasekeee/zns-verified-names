@@ -5,15 +5,25 @@
 A static site (no backend, no third-party requests) that shows what
 `zns-verifier` found, so anyone can see the idea without building Rust:
 
-- **Attack Lab.** Pick a mainnet name and a lie: address substitution, a
-  replayed old address, or an invented lookalike name. The left panel is what a
-  lying name server says, the right panel is what the chain says and the
-  verifier's verdict.
-- **Registry.** Every mainnet name as rebuilt from the chain with the
-  registry's pinned viewing key: address, block, Name Note txid, and whether
-  both admission checks (the zns-resolver engine and
-  `zns_verify::authorized_transition`) admit its transaction.
+- **Check a name.** Type a name (or press ⌘K) and get a certificate of verification:
+  address, Name Note transaction, block, both admission checks, the name
+  server's answer and the lightwalletd cross-check. Copy the address,
+  download the proof as JSON, or share a permanent link (`#/name/<name>`).
+- **Attack lab.** Pick a mainnet name and a lie: address substitution, a
+  replayed old address, or an invented lookalike name. An animated diagram
+  replays what zns-verifier did: the lie reaches the wallet, the chain
+  disagrees, the payment is blocked.
+- **Registry.** Every mainnet name, sortable and filterable, with a proof
+  panel per name (`#/registry/<name>`).
+- **Developers.** The README's Rust, TypeScript and CLI examples.
+- **API.** Static JSON, one file per name plus an index: `api/v1/index.json`
+  and `api/v1/names/<name>.json`. A snapshot at one block, not a live lookup.
 - **Findings.** F1 from the main README.
+
+Ivory and midnight themes, guilloche patterns and a wax seal drawn in code
+(no images), keyboard navigation, reduced-motion support. Lighthouse
+on the local build (Dec 20): desktop 100 / 100 / 100 / 100, mobile 95 / 100 /
+100 / 100 (performance / accessibility / best practices / SEO).
 
 ## Where the numbers come from
 
@@ -43,6 +53,11 @@ or `make audit-mainnet`).
 
 ```sh
 cd zns-verifier && cargo build --release && cd ..
-python3 sentinel/tools/precompute.py     # about 1 minute after the first sync
+python3 sentinel/tools/precompute.py     # runs zns-verifier; about 2 minutes after the first sync
+python3 sentinel/tools/build_api.py      # api/v1 from data/*.json (no new verification)
 python3 -m http.server -d sentinel 8765  # preview at http://127.0.0.1:8765
 ```
+
+`og.png` (the link preview, 1200x630) is a screenshot of the site's first
+screen. Fonts: system old-style serif (EB Garamond if installed) and a
+Latin-only subset of JetBrains Mono (`fonts/`, SIL Open Font License).
