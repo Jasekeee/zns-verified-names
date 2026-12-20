@@ -128,10 +128,16 @@ where
         let last = page.len() < PAGE;
         records.extend(page);
         if last {
-            return Ok(RemoteSnapshot { url: url.to_string(), status, records });
+            return Ok(RemoteSnapshot {
+                url: url.to_string(),
+                status,
+                records,
+            });
         }
     }
-    Err(RemoteError::Malformed(format!("more than {MAX_PAGES} pages")))
+    Err(RemoteError::Malformed(format!(
+        "more than {MAX_PAGES} pages"
+    )))
 }
 
 /// Plain-HTTPS resolver client for the CLI and tests.
@@ -151,7 +157,10 @@ impl RemoteResolver {
             .user_agent("zns-verifier/0.1")
             .build()
             .expect("static client config");
-        Self { url: url.into(), http }
+        Self {
+            url: url.into(),
+            http,
+        }
     }
 
     /// The endpoint URL.

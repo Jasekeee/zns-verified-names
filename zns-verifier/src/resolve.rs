@@ -51,7 +51,10 @@ pub enum ResolveError {
     #[error("the local registry has not been synced; refusing to answer")]
     NotSynced,
     /// The chain has no live registration for this name.
-    #[error("{name} is not registered (verified up to block {verified_at_height}){}", did_you_mean_text(did_you_mean))]
+    #[error(
+        "{name} is not registered (verified up to block {verified_at_height}){}",
+        did_you_mean_text(did_you_mean)
+    )]
     NotRegistered {
         /// Normalized name.
         name: String,
@@ -113,7 +116,9 @@ pub fn resolve(
         None => None,
         Some(snap) => {
             if snap.status.viewing_key.as_deref() != Some(local.network().registry_ufvk) {
-                return Err(ResolveError::ResolverKeyMismatch { url: snap.url.clone() });
+                return Err(ResolveError::ResolverKeyMismatch {
+                    url: snap.url.clone(),
+                });
             }
             let served = snap.records.iter().find(|r| r.name == name).cloned();
             let fields = match (chain.as_ref(), served.as_ref()) {
@@ -148,7 +153,8 @@ pub fn resolve(
     let registered = local.all()?;
     match chain {
         Some(record) => {
-            let mut lookalikes = crate::similar::lookalikes(&name, Some(&record.address), &registered);
+            let mut lookalikes =
+                crate::similar::lookalikes(&name, Some(&record.address), &registered);
             for l in &mut lookalikes {
                 l.claimed_at = local.claim_height(&l.name)?;
             }

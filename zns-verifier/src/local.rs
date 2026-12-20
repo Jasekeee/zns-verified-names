@@ -149,7 +149,11 @@ impl LocalRegistry {
     pub fn open(net: ZnsNetwork, path: impl AsRef<Path>) -> Result<Self, LocalError> {
         let path = path.as_ref().to_string_lossy().into_owned();
         let db = Db::open(net.network, net.registry_ufvk, net.mint_birthday, &path)?;
-        Ok(Self { net, db, trusted_floor: None })
+        Ok(Self {
+            net,
+            db,
+            trusted_floor: None,
+        })
     }
 
     /// Fast mode. Copies `snapshot` to `path` (replacing it) after checking
@@ -163,7 +167,8 @@ impl LocalRegistry {
         path: impl AsRef<Path>,
     ) -> Result<(Self, u32), LocalError> {
         use sha2::{Digest, Sha256};
-        let bytes = std::fs::read(snapshot.as_ref()).map_err(|e| LocalError::SnapshotIo(e.to_string()))?;
+        let bytes =
+            std::fs::read(snapshot.as_ref()).map_err(|e| LocalError::SnapshotIo(e.to_string()))?;
         let found = hex::encode(Sha256::digest(&bytes));
         if !found.eq_ignore_ascii_case(expected_sha256.trim()) {
             return Err(LocalError::SnapshotHash {
@@ -189,7 +194,9 @@ impl LocalRegistry {
     /// - writes the time and height of a finished sync
     fn record_sync(&self, height: u32) -> Result<(), LocalError> {
         let conn = self.db.lock();
-        conn.execute_batch("CREATE TABLE IF NOT EXISTS zv_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS zv_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+        )?;
         conn.execute(
             "INSERT OR REPLACE INTO zv_meta (key, value) VALUES ('synced_at', ?1), ('synced_height', ?2)",
             rusqlite::params![unix_now().to_string(), height.to_string()],
@@ -200,9 +207,13 @@ impl LocalRegistry {
     /// When the last sync on this machine finished: (verified height, unix seconds).
     pub fn last_sync(&self) -> Result<Option<(u32, u64)>, LocalError> {
         let conn = self.db.lock();
-        conn.execute_batch("CREATE TABLE IF NOT EXISTS zv_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS zv_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+        )?;
         let get = |key: &str| -> rusqlite::Result<Option<String>> {
-            match conn.query_row("SELECT value FROM zv_meta WHERE key = ?1", [key], |r| r.get(0)) {
+            match conn.query_row("SELECT value FROM zv_meta WHERE key = ?1", [key], |r| {
+                r.get(0)
+            }) {
                 Ok(v) => Ok(Some(v)),
                 Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
                 Err(e) => Err(e),
@@ -220,7 +231,11 @@ impl LocalRegistry {
         let (height, at) = self.last_sync()?.ok_or(LocalError::NeverSynced)?;
         let age_secs = unix_now().saturating_sub(at);
         if age_secs > max_age.as_secs() {
-            return Err(LocalError::Stale { height, age_secs, max_age_secs: max_age.as_secs() });
+            return Err(LocalError::Stale {
+                height,
+                age_secs,
+                max_age_secs: max_age.as_secs(),
+            });
         }
         Ok((height, age_secs))
     }
@@ -246,7 +261,11 @@ impl LocalRegistry {
         drop(client);
 
         if from.is_some_and(|h| h >= tip) {
-            return self.finish_sync(SyncOutcome { from, to: from.unwrap_or(tip), tip });
+            return self.finish_sync(SyncOutcome {
+                from,
+                to: from.unwrap_or(tip),
+                tip,
+            });
         }
 
         let network: Network = self.net.network;
@@ -267,7 +286,10 @@ impl LocalRegistry {
             tokio::pin!(engine);
             // A lightwalletd stream can stall without an error. Restart from
             // the checkpoint when the registry has not advanced for a while.
-            let mut progress = (self.synced_height()?.unwrap_or(0), tokio::time::Instant::now());
+            let mut progress = (
+                self.synced_height()?.unwrap_or(0),
+                tokio::time::Instant::now(),
+            );
             loop {
                 tokio::select! {
                     result = &mut engine => {
@@ -302,7 +324,11 @@ impl LocalRegistry {
             }
             let reached = self.synced_height()?.unwrap_or(0);
             if reached >= tip {
-                return self.finish_sync(SyncOutcome { from, to: reached, tip });
+                return self.finish_sync(SyncOutcome {
+                    from,
+                    to: reached,
+                    tip,
+                });
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
@@ -310,7 +336,9 @@ impl LocalRegistry {
         if last_error.is_empty() {
             Err(LocalError::Timeout { reached, tip })
         } else {
-            Err(LocalError::Sync(format!("{last_error} (reached {reached}, tip {tip})")))
+            Err(LocalError::Sync(format!(
+                "{last_error} (reached {reached}, tip {tip})"
+            )))
         }
     }
 
@@ -327,14 +355,16 @@ impl LocalRegistry {
         Ok((
             checked,
             rows.into_iter()
-                .map(|(name, action, height, engine, zns_verify, txid)| Disputed {
-                    name,
-                    action,
-                    height,
-                    txid: TxId::from_bytes(txid).to_string(),
-                    engine,
-                    zns_verify,
-                })
+                .map(
+                    |(name, action, height, engine, zns_verify, txid)| Disputed {
+                        name,
+                        action,
+                        height,
+                        txid: TxId::from_bytes(txid).to_string(),
+                        engine,
+                        zns_verify,
+                    },
+                )
                 .collect(),
         ))
     }
@@ -417,7 +447,8 @@ impl Account for RegistryAccount {
         // stored block N. Below the snapshot height that means the snapshot
         // is not on this chain; refuse instead of silently re-deriving.
         if let Some(floor) = self.floor.filter(|f| u32::from(to.height) < *f) {
-            self.refused.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.refused
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             return Err(format!("snapshot at block {floor} does not connect to the chain").into());
         }
         let conn = self.db.lock();
@@ -432,7 +463,13 @@ impl Account for RegistryAccount {
         };
         let lineage = core::fold_lineage(u32::from(birthday), facts);
         let conn = self.db.lock();
-        core::apply_batch(&conn, at, transactions, lineage, self.network.network_type())?;
+        core::apply_batch(
+            &conn,
+            at,
+            transactions,
+            lineage,
+            self.network.network_type(),
+        )?;
         Ok(())
     }
 }
@@ -531,7 +568,11 @@ fn test_memo(r: &Record) -> Vec<u8> {
         r.name,
         r.address,
         r.expires_at,
-        if r.last_action == "claim" { "0".repeat(64) } else { "1".repeat(64) }
+        if r.last_action == "claim" {
+            "0".repeat(64)
+        } else {
+            "1".repeat(64)
+        }
     );
     let mut m = text.into_bytes();
     m.resize(512, 0);

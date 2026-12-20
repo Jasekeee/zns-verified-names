@@ -120,10 +120,16 @@ pub fn audit(local: &LocalRegistry, remote: &RemoteSnapshot) -> Result<AuditRepo
     let status = &remote.status;
     let pinned = local.network().registry_ufvk;
     let key_ok = status.viewing_key.as_deref() == Some(pinned);
-    let chain: BTreeMap<String, Record> =
-        local.all()?.into_iter().map(|r| (r.name.clone(), r)).collect();
-    let served: BTreeMap<String, Record> =
-        remote.records.iter().map(|r| (r.name.clone(), r.clone())).collect();
+    let chain: BTreeMap<String, Record> = local
+        .all()?
+        .into_iter()
+        .map(|r| (r.name.clone(), r))
+        .collect();
+    let served: BTreeMap<String, Record> = remote
+        .records
+        .iter()
+        .map(|r| (r.name.clone(), r.clone()))
+        .collect();
     let entries = compare(&chain, &served, local_height);
     let (transitions_checked, disputed) = local.second_opinion()?;
     Ok(AuditReport {
@@ -156,19 +162,30 @@ pub fn compare(
                     if fields.is_empty() {
                         EntryStatus::Verified
                     } else if s.height > local_height {
-                        EntryStatus::AheadOfLocalSync { resolver: s.clone() }
+                        EntryStatus::AheadOfLocalSync {
+                            resolver: s.clone(),
+                        }
                     } else {
-                        EntryStatus::Mismatch { fields, chain: c.clone(), resolver: s.clone() }
+                        EntryStatus::Mismatch {
+                            fields,
+                            chain: c.clone(),
+                            resolver: s.clone(),
+                        }
                     }
                 }
-                (None, Some(s)) if s.height > local_height => {
-                    EntryStatus::AheadOfLocalSync { resolver: s.clone() }
-                }
-                (None, Some(s)) => EntryStatus::NotOnChain { resolver: s.clone() },
+                (None, Some(s)) if s.height > local_height => EntryStatus::AheadOfLocalSync {
+                    resolver: s.clone(),
+                },
+                (None, Some(s)) => EntryStatus::NotOnChain {
+                    resolver: s.clone(),
+                },
                 (Some(c), None) => EntryStatus::HiddenByResolver { chain: c.clone() },
                 (None, None) => unreachable!("name came from one of the maps"),
             };
-            Entry { name: name.clone(), status }
+            Entry {
+                name: name.clone(),
+                status,
+            }
         })
         .collect()
 }

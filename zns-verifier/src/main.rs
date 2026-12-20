@@ -17,7 +17,11 @@ use zns_verifier::networks::{by_name, ZnsNetwork};
 use zns_verifier::{resolve, LocalRegistry, RemoteResolver, ResolveError};
 
 #[derive(Parser)]
-#[command(name = "zns-verifier", version, about = "Verify Zcash Names against the chain, not a server")]
+#[command(
+    name = "zns-verifier",
+    version,
+    about = "Verify Zcash Names against the chain, not a server"
+)]
 struct Cli {
     /// testnet or mainnet (mainnet is read-only by nature: this tool never spends).
     #[arg(long, default_value = "testnet", global = true)]
@@ -90,8 +94,7 @@ enum Cmd {
 async fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "warn".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
         )
         .with_writer(std::io::stderr)
         .init();
@@ -107,7 +110,10 @@ async fn main() -> ExitCode {
 
 async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let net: ZnsNetwork = by_name(&cli.network).ok_or("network must be testnet or mainnet")?;
-    let db = cli.db.clone().unwrap_or_else(|| format!("zns-{}.sqlite", net.name));
+    let db = cli
+        .db
+        .clone()
+        .unwrap_or_else(|| format!("zns-{}.sqlite", net.name));
     let local = match (&cli.snapshot, &cli.snapshot_sha256) {
         (Some(snapshot), Some(sha)) => {
             let (local, floor) = LocalRegistry::open_from_snapshot(net, snapshot, sha, &db)?;
@@ -138,9 +144,13 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         eprintln!(
             "syncing {} registry from {} via lightwalletd …",
             net.name,
-            before.map_or(format!("mint birthday {}", net.mint_birthday), |h| format!("block {h}"))
+            before.map_or(format!("mint birthday {}", net.mint_birthday), |h| format!(
+                "block {h}"
+            ))
         );
-        let out = local.sync_to_tip(Duration::from_secs(cli.sync_timeout)).await?;
+        let out = local
+            .sync_to_tip(Duration::from_secs(cli.sync_timeout))
+            .await?;
         eprintln!("registry verified to block {} (tip {})", out.to, out.tip);
     }
 
@@ -157,7 +167,11 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 println!("resolver   {}", report.resolver);
                 println!(
                     "registry key matches pinned: {}",
-                    if report.viewing_key_matches_pinned { "yes" } else { "NO — ALARM" }
+                    if report.viewing_key_matches_pinned {
+                        "yes"
+                    } else {
+                        "NO — ALARM"
+                    }
                 );
                 println!(
                     "heights    local {}  resolver {}",
@@ -178,15 +192,24 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 for e in &report.entries {
                     let line = match &e.status {
                         EntryStatus::Verified => "verified".to_string(),
-                        EntryStatus::Mismatch { fields, chain, resolver } => format!(
+                        EntryStatus::Mismatch {
+                            fields,
+                            chain,
+                            resolver,
+                        } => format!(
                             "MISMATCH {fields:?}: chain {} vs resolver {}",
                             short(&chain.address),
                             short(&resolver.address)
                         ),
-                        EntryStatus::NotOnChain { .. } => "NOT ON CHAIN (resolver invented it)".into(),
+                        EntryStatus::NotOnChain { .. } => {
+                            "NOT ON CHAIN (resolver invented it)".into()
+                        }
                         EntryStatus::HiddenByResolver { .. } => "HIDDEN by resolver".into(),
                         EntryStatus::AheadOfLocalSync { resolver } => {
-                            format!("pending (resolver at {}, newer than local sync)", resolver.height)
+                            format!(
+                                "pending (resolver at {}, newer than local sync)",
+                                resolver.height
+                            )
                         }
                     };
                     println!("  {:<24} {line}", e.name);
@@ -194,19 +217,29 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 let (v, a, p) = report.counts();
                 println!("summary    {v} verified, {a} alarms, {p} pending");
             }
-            Ok(if report.is_clean() { ExitCode::SUCCESS } else { ExitCode::from(1) })
+            Ok(if report.is_clean() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            })
         }
-        Cmd::Resolve { name, resolver, json } => {
+        Cmd::Resolve {
+            name,
+            resolver,
+            json,
+        } => {
             let resolver = resolver.filter(|_| !cli.offline);
             let snapshot = match resolver {
                 None => None,
-                Some(url) => match RemoteResolver::new(url, timeout).snapshot().await {
-                    Ok(snap) => Some(snap),
-                    Err(e) => {
-                        eprintln!("note: resolver not consulted ({e}); answering from the chain alone");
-                        None
+                Some(url) => {
+                    match RemoteResolver::new(url, timeout).snapshot().await {
+                        Ok(snap) => Some(snap),
+                        Err(e) => {
+                            eprintln!("note: resolver not consulted ({e}); answering from the chain alone");
+                            None
+                        }
                     }
-                },
+                }
             };
             match resolve(&local, &name, snapshot.as_ref()) {
                 Ok(r) => {
@@ -242,15 +275,29 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     }
                     Ok(ExitCode::SUCCESS)
                 }
-                Err(e @ (ResolveError::NotSynced
-                | ResolveError::NotRegistered { .. }
-                | ResolveError::ResolverKeyMismatch { .. }
-                | ResolveError::ResolverDisagrees { .. }
-                | ResolveError::InvalidName(_)
-                | ResolveError::Disputed { .. })) => {
-                    if let ResolveError::ResolverDisagrees { name, chain, resolver, fields } = &e {
+                Err(
+                    e @ (ResolveError::NotSynced
+                    | ResolveError::NotRegistered { .. }
+                    | ResolveError::ResolverKeyMismatch { .. }
+                    | ResolveError::ResolverDisagrees { .. }
+                    | ResolveError::InvalidName(_)
+                    | ResolveError::Disputed { .. }),
+                ) => {
+                    if let ResolveError::ResolverDisagrees {
+                        name,
+                        chain,
+                        resolver,
+                        fields,
+                    } = &e
+                    {
                         let url = snapshot.as_ref().map_or("?", |s| s.url.as_str());
-                        show::lie_about_name(name, url, resolver.as_deref(), chain.as_deref(), fields);
+                        show::lie_about_name(
+                            name,
+                            url,
+                            resolver.as_deref(),
+                            chain.as_deref(),
+                            fields,
+                        );
                     } else {
                         eprintln!("REFUSED: {e}");
                     }
@@ -271,14 +318,22 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 return Ok(ExitCode::SUCCESS);
             };
             let snapshot = RemoteResolver::new(url, timeout).snapshot().await?;
-            let served: Vec<_> =
-                snapshot.records.iter().filter(|r| r.address == address).cloned().collect();
+            let served: Vec<_> = snapshot
+                .records
+                .iter()
+                .filter(|r| r.address == address)
+                .cloned()
+                .collect();
             let real = served
                 .iter()
                 .map(|s| local.get(&s.name))
                 .collect::<Result<Vec<_>, _>>()?;
             let honest = show::whois(&address, &snapshot.url, &served, &chain, &real);
-            Ok(if honest { ExitCode::SUCCESS } else { ExitCode::from(1) })
+            Ok(if honest {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            })
         }
     }
 }
@@ -296,17 +351,37 @@ mod show {
             Paint(!off && (forced || std::io::stdout().is_terminal()))
         }
         fn wrap(&self, code: &str, s: &str) -> String {
-            if self.0 { format!("\x1b[{code}m{s}\x1b[0m") } else { s.to_string() }
+            if self.0 {
+                format!("\x1b[{code}m{s}\x1b[0m")
+            } else {
+                s.to_string()
+            }
         }
-        fn red(&self, s: &str) -> String { self.wrap("1;31", s) }
-        fn green(&self, s: &str) -> String { self.wrap("1;32", s) }
-        fn yellow(&self, s: &str) -> String { self.wrap("1;33", s) }
-        fn dim(&self, s: &str) -> String { self.wrap("2", s) }
-        fn bold(&self, s: &str) -> String { self.wrap("1", s) }
+        fn red(&self, s: &str) -> String {
+            self.wrap("1;31", s)
+        }
+        fn green(&self, s: &str) -> String {
+            self.wrap("1;32", s)
+        }
+        fn yellow(&self, s: &str) -> String {
+            self.wrap("1;33", s)
+        }
+        fn dim(&self, s: &str) -> String {
+            self.wrap("2", s)
+        }
+        fn bold(&self, s: &str) -> String {
+            self.wrap("1", s)
+        }
     }
 
     fn rule(p: &Paint, title: &str) {
-        println!("{}", p.dim(&format!("── {title} {}", "─".repeat(70usize.saturating_sub(title.len())))));
+        println!(
+            "{}",
+            p.dim(&format!(
+                "── {title} {}",
+                "─".repeat(70usize.saturating_sub(title.len()))
+            ))
+        );
     }
 
     /// Long enough to tell two addresses apart at a glance, short enough for a frame.
@@ -319,7 +394,12 @@ mod show {
     }
 
     fn origin(r: &Record) -> String {
-        format!("{} at block {}, tx {}…", r.last_action, r.height, &r.txid[..16.min(r.txid.len())])
+        format!(
+            "{} at block {}, tx {}…",
+            r.last_action,
+            r.height,
+            &r.txid[..16.min(r.txid.len())]
+        )
     }
 
     /// A resolver served a wrong record for `name`.
@@ -335,15 +415,28 @@ mod show {
         rule(&p, &format!("A wallet that trusts the name server ({url})"));
         match served {
             Some(s) => {
-                println!("  {} {}  →  {}", p.bold("pay"), p.bold(&format!("{name}.zec")), p.red(&addr(&s.address)));
+                println!(
+                    "  {} {}  →  {}",
+                    p.bold("pay"),
+                    p.bold(&format!("{name}.zec")),
+                    p.red(&addr(&s.address))
+                );
                 println!("  {}", p.dim("(the server's word; nothing checks it)"));
             }
             None => println!("  {name}.zec  →  {}", p.red("\"not registered\"")),
         }
-        rule(&p, "zns-verifier: the Zcash chain, checked with the registry's viewing key");
+        rule(
+            &p,
+            "zns-verifier: the Zcash chain, checked with the registry's viewing key",
+        );
         match chain {
             Some(c) => {
-                println!("  {} {}  →  {}", p.bold("pay"), p.bold(&format!("{name}.zec")), p.green(&addr(&c.address)));
+                println!(
+                    "  {} {}  →  {}",
+                    p.bold("pay"),
+                    p.bold(&format!("{name}.zec")),
+                    p.green(&addr(&c.address))
+                );
                 println!("  {}", p.dim(&format!("Name Note {}", origin(c))));
             }
             None => println!("  {name}.zec  →  {}", p.green("no registration on chain")),
@@ -367,14 +460,23 @@ mod show {
         real: &[Option<Record>],
     ) -> bool {
         let p = Paint::new();
-        let names = |rs: &[Record]| -> Vec<String> { rs.iter().map(|r| format!("{}.zec", r.name)).collect() };
-        let false_labels: Vec<&Record> =
-            served.iter().filter(|s| !chain.iter().any(|c| c.name == s.name)).collect();
-        let hidden: Vec<&Record> =
-            chain.iter().filter(|c| !served.iter().any(|s| s.name == c.name)).collect();
+        let names = |rs: &[Record]| -> Vec<String> {
+            rs.iter().map(|r| format!("{}.zec", r.name)).collect()
+        };
+        let false_labels: Vec<&Record> = served
+            .iter()
+            .filter(|s| !chain.iter().any(|c| c.name == s.name))
+            .collect();
+        let hidden: Vec<&Record> = chain
+            .iter()
+            .filter(|c| !served.iter().any(|s| s.name == c.name))
+            .collect();
         println!();
         println!("  address  {}", p.bold(&addr(address)));
-        rule(&p, &format!("A wallet that trusts the name server ({url}) labels it"));
+        rule(
+            &p,
+            &format!("A wallet that trusts the name server ({url}) labels it"),
+        );
         if served.is_empty() {
             println!("  (no name)");
         }
@@ -387,7 +489,11 @@ mod show {
             println!("  {}", p.green("no name is bound to this address"));
         }
         for c in chain {
-            println!("  {}  {}", p.green(&format!("{}.zec", c.name)), p.dim(&format!("Name Note {}", origin(c))));
+            println!(
+                "  {}  {}",
+                p.green(&format!("{}.zec", c.name)),
+                p.dim(&format!("Name Note {}", origin(c)))
+            );
         }
         rule(&p, "verdict");
         let honest = false_labels.is_empty() && hidden.is_empty();
@@ -400,7 +506,9 @@ mod show {
                 .zip(real)
                 .find(|(s, _)| s.name == f.name)
                 .and_then(|(_, r)| r.as_ref())
-                .map_or("is not registered at all".to_string(), |r| format!("belongs to {}", addr(&r.address)));
+                .map_or("is not registered at all".to_string(), |r| {
+                    format!("belongs to {}", addr(&r.address))
+                });
             println!(
                 "  {}  {}.zec is NOT this address. On chain it {owner}.",
                 p.red("FALSE LABEL"),
@@ -408,16 +516,21 @@ mod show {
             );
             println!(
                 "  {}",
-                p.dim("A payment history labelled from the server's list would show this name here.")
+                p.dim(
+                    "A payment history labelled from the server's list would show this name here."
+                )
             );
         }
         for h in &hidden {
-            println!("  {}  the server hides {}.zec, which the chain binds here", p.yellow("HIDDEN"), h.name);
+            println!(
+                "  {}  the server hides {}.zec, which the chain binds here",
+                p.yellow("HIDDEN"),
+                h.name
+            );
         }
         println!();
         honest
     }
-
 }
 
 fn short(a: &str) -> String {

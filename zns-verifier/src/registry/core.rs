@@ -524,7 +524,15 @@ fn apply_transaction(
     // the same facts; compared with the engine's verdict at every exit below.
     let second = second_opinion(note, binding.as_ref(), tx_facts, lineage, live_names);
     let verdict = |engine: bool| {
-        record_verdicts(db_tx, &candidate.txid, candidate.name(), note.action(), height, engine, second)
+        record_verdicts(
+            db_tx,
+            &candidate.txid,
+            candidate.name(),
+            note.action(),
+            height,
+            engine,
+            second,
+        )
     };
 
     match note.action() {
@@ -657,7 +665,13 @@ fn record_verdicts(
     zns_verify: bool,
 ) -> rusqlite::Result<()> {
     if engine != zns_verify {
-        tracing::warn!(name, height, engine, zns_verify, "admission checks disagree");
+        tracing::warn!(
+            name,
+            height,
+            engine,
+            zns_verify,
+            "admission checks disagree"
+        );
         #[cfg(test)]
         test_divergence::seen(name, action, engine, zns_verify);
     }
@@ -665,7 +679,14 @@ fn record_verdicts(
     db_tx.execute(
         "INSERT OR REPLACE INTO transition_checks (txid, name, action, height, engine, zns_verify)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![txid.to_vec(), name, action.as_str(), height, engine, zns_verify],
+        params![
+            txid.to_vec(),
+            name,
+            action.as_str(),
+            height,
+            engine,
+            zns_verify
+        ],
     )?;
     Ok(())
 }
@@ -686,7 +707,8 @@ pub(crate) type VerdictRow = (String, String, u32, bool, bool, [u8; 32]);
 /// zns-verifier: (checked, disagreements) and the disagreeing rows.
 pub(crate) fn verdict_summary(conn: &Connection) -> rusqlite::Result<(u64, Vec<VerdictRow>)> {
     ensure_verdict_table(conn)?;
-    let checked: u64 = conn.query_row("SELECT COUNT(*) FROM transition_checks", [], |r| r.get(0))?;
+    let checked: u64 =
+        conn.query_row("SELECT COUNT(*) FROM transition_checks", [], |r| r.get(0))?;
     let mut stmt = conn.prepare(
         "SELECT name, action, height, engine, zns_verify, txid FROM transition_checks
          WHERE engine != zns_verify ORDER BY height",
@@ -694,8 +716,14 @@ pub(crate) fn verdict_summary(conn: &Connection) -> rusqlite::Result<(u64, Vec<V
     let rows = stmt
         .query_map([], |r| {
             let txid: Vec<u8> = r.get(5)?;
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?,
-                txid.try_into().map_err(|_| corrupt_record())?))
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                txid.try_into().map_err(|_| corrupt_record())?,
+            ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok((checked, rows))
@@ -703,9 +731,9 @@ pub(crate) fn verdict_summary(conn: &Connection) -> rusqlite::Result<(u64, Vec<V
 
 #[cfg(test)]
 pub(crate) mod test_divergence {
+    use std::cell::Cell;
     use std::cell::RefCell;
     use zns_verify::Action;
-    use std::cell::Cell;
     thread_local! {
         static SEEN: RefCell<Vec<(String, &'static str, bool, bool)>> = const { RefCell::new(Vec::new()) };
         static EXPECTED: Cell<bool> = const { Cell::new(false) };
@@ -719,7 +747,10 @@ pub(crate) mod test_divergence {
                 action.as_str()
             );
         }
-        SEEN.with(|s| s.borrow_mut().push((name.to_string(), action.as_str(), engine, zns_verify)));
+        SEEN.with(|s| {
+            s.borrow_mut()
+                .push((name.to_string(), action.as_str(), engine, zns_verify))
+        });
     }
     /// Declares that this test exercises a known disagreement.
     pub(crate) fn expect() {
@@ -888,7 +919,10 @@ pub(crate) fn rewind(conn: &Connection, to: Cursor) -> rusqlite::Result<()> {
     tx.execute("DELETE FROM anchor_facts WHERE height > ?1", params![kept])?;
     // zns-verifier: the verdict log rewinds with the facts.
     ensure_verdict_table(&tx)?;
-    tx.execute("DELETE FROM transition_checks WHERE height > ?1", params![kept])?;
+    tx.execute(
+        "DELETE FROM transition_checks WHERE height > ?1",
+        params![kept],
+    )?;
     tx.execute(
         "UPDATE anchor_facts
          SET spent_height = NULL, spent_tx_index = NULL, spent_action_index = NULL
@@ -1858,7 +1892,14 @@ mod admission {
             height: BlockHeight::from_u32(10),
             hash: BlockHash([2; 32]),
         };
-        apply_batch(conn, at, &[tx], Lineage::new(1), crate::NETWORK.network_type()).unwrap();
+        apply_batch(
+            conn,
+            at,
+            &[tx],
+            Lineage::new(1),
+            crate::NETWORK.network_type(),
+        )
+        .unwrap();
     }
 
     /// Builds a verified candidate the same way identification does.

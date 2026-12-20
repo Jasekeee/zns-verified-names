@@ -47,7 +47,11 @@ pub struct MockState {
 impl MockState {
     fn served_records(&self) -> Vec<Record> {
         let mut out = self.records.clone();
-        if let Mode::Evil { target, evil_address } = &self.mode {
+        if let Mode::Evil {
+            target,
+            evil_address,
+        } = &self.mode
+        {
             for r in out.iter_mut().filter(|r| &r.name == target) {
                 r.address = evil_address.clone();
             }
@@ -103,16 +107,23 @@ fn wire(r: &Record) -> Value {
 }
 
 /// Binds `addr` and serves until the task is dropped. Returns the bound address.
-pub async fn serve(state: MockState, addr: SocketAddr) -> std::io::Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
+pub async fn serve(
+    state: MockState,
+    addr: SocketAddr,
+) -> std::io::Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
     let listener = TcpListener::bind(addr).await?;
     let local = listener.local_addr()?;
     let state = Arc::new(state);
     let handle = tokio::spawn(async move {
         loop {
-            let Ok((mut sock, _)) = listener.accept().await else { continue };
+            let Ok((mut sock, _)) = listener.accept().await else {
+                continue;
+            };
             let state = state.clone();
             tokio::spawn(async move {
-                let Some(body) = read_request_body(&mut sock).await else { return };
+                let Some(body) = read_request_body(&mut sock).await else {
+                    return;
+                };
                 let (code, payload) = if state.mode == Mode::Down {
                     ("503 Service Unavailable", String::from("down"))
                 } else {

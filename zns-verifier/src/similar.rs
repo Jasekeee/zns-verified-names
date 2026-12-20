@@ -56,7 +56,10 @@ pub fn skeleton(name: &str) -> String {
             c => c,
         })
         .collect();
-    mapped.replace("rn", "m").replace("vv", "w").replace("cl", "d")
+    mapped
+        .replace("rn", "m")
+        .replace("vv", "w")
+        .replace("cl", "d")
 }
 
 /// Optimal string alignment distance, stopping early past 1.
@@ -135,7 +138,10 @@ mod tests {
         assert_eq!(confusable("a1ice", "alice"), Some(Reason::LooksTheSame));
         assert_eq!(confusable("b0b", "bob"), Some(Reason::LooksTheSame));
         assert_eq!(confusable("rnike", "mike"), Some(Reason::LooksTheSame));
-        assert_eq!(confusable("zcashrne", "zcashme"), Some(Reason::LooksTheSame));
+        assert_eq!(
+            confusable("zcashrne", "zcashme"),
+            Some(Reason::LooksTheSame)
+        );
         assert_eq!(confusable("alice", "alice"), None);
     }
 
@@ -143,8 +149,15 @@ mod tests {
     fn one_keystroke_typos_are_flagged_on_longer_names() {
         assert_eq!(confusable("alcie", "alice"), Some(Reason::OneEditApart));
         assert_eq!(confusable("alice1", "alice"), Some(Reason::OneEditApart));
-        assert_eq!(confusable("wizsimtest9", "wizsimtest9b"), Some(Reason::OneEditApart));
-        assert_eq!(confusable("bob", "rob"), None, "too short for the edit rule");
+        assert_eq!(
+            confusable("wizsimtest9", "wizsimtest9b"),
+            Some(Reason::OneEditApart)
+        );
+        assert_eq!(
+            confusable("bob", "rob"),
+            None,
+            "too short for the edit rule"
+        );
         assert_eq!(confusable("almatyvoter", "astanavoter"), None);
     }
 

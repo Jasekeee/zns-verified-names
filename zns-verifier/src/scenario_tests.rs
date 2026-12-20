@@ -57,8 +57,13 @@ async fn mock(mode: Mode, records: Vec<Record>) -> (RemoteResolver, tokio::task:
         synced_height: u64::from(HEIGHT),
         mode,
     };
-    let (addr, h) = serve(state, SocketAddr::from(([127, 0, 0, 1], 0))).await.expect("bind");
-    (RemoteResolver::new(format!("http://{addr}"), Duration::from_secs(5)), h)
+    let (addr, h) = serve(state, SocketAddr::from(([127, 0, 0, 1], 0)))
+        .await
+        .expect("bind");
+    (
+        RemoteResolver::new(format!("http://{addr}"), Duration::from_secs(5)),
+        h,
+    )
 }
 
 async fn snap(remote: &RemoteResolver) -> Option<RemoteSnapshot> {
@@ -66,7 +71,10 @@ async fn snap(remote: &RemoteResolver) -> Option<RemoteSnapshot> {
 }
 
 fn evil() -> Mode {
-    Mode::Evil { target: "almatymeetup".into(), evil_address: OTHER_ADDR.into() }
+    Mode::Evil {
+        target: "almatymeetup".into(),
+        evil_address: OTHER_ADDR.into(),
+    }
 }
 
 #[tokio::test]
@@ -84,7 +92,11 @@ async fn honest_resolver_agrees() {
     let (remote, _h) = mock(Mode::Honest, fixture()).await;
     let r = resolve(&local(&dir), "almatymeetup", snap(&remote).await.as_ref()).expect("verified");
     assert_eq!(r.resolver_agrees, Some(true));
-    let report = audit(&local(&tempfile::tempdir().unwrap()), &snap(&remote).await.expect("snapshot")).unwrap();
+    let report = audit(
+        &local(&tempfile::tempdir().unwrap()),
+        &snap(&remote).await.expect("snapshot"),
+    )
+    .unwrap();
     assert!(report.is_clean());
     assert_eq!(report.counts(), (3, 0, 0));
 }
@@ -95,7 +107,12 @@ async fn evil_resolver_is_refused_and_flagged() {
     let reg = local(&dir);
     let (remote, _h) = mock(evil(), fixture()).await;
     match resolve(&reg, "almatymeetup", snap(&remote).await.as_ref()) {
-        Err(ResolveError::ResolverDisagrees { fields, chain, resolver, .. }) => {
+        Err(ResolveError::ResolverDisagrees {
+            fields,
+            chain,
+            resolver,
+            ..
+        }) => {
             assert_eq!(fields, vec!["address"]);
             assert_eq!(resolver.unwrap().address, OTHER_ADDR);
             assert_ne!(chain.unwrap().address, OTHER_ADDR);
@@ -115,7 +132,11 @@ async fn wrong_registry_key_is_refused() {
     let (remote, _h) = mock(Mode::WrongKey, fixture()).await;
     let err = resolve(&local(&dir), "almatymeetup", snap(&remote).await.as_ref()).unwrap_err();
     assert!(matches!(err, ResolveError::ResolverKeyMismatch { .. }));
-    let report = audit(&local(&tempfile::tempdir().unwrap()), &snap(&remote).await.expect("snapshot")).unwrap();
+    let report = audit(
+        &local(&tempfile::tempdir().unwrap()),
+        &snap(&remote).await.expect("snapshot"),
+    )
+    .unwrap();
     assert!(!report.viewing_key_matches_pinned);
     assert!(!report.is_clean());
 }
@@ -124,7 +145,8 @@ async fn wrong_registry_key_is_refused() {
 async fn unreachable_resolver_does_not_block_the_chain_answer() {
     let dir = tempfile::tempdir().unwrap();
     let (remote, _h) = mock(Mode::Down, fixture()).await;
-    let r = resolve(&local(&dir), "almatymeetup", snap(&remote).await.as_ref()).expect("chain answer");
+    let r =
+        resolve(&local(&dir), "almatymeetup", snap(&remote).await.as_ref()).expect("chain answer");
     assert_eq!(r.resolver_agrees, None);
 }
 
@@ -142,13 +164,18 @@ async fn resolver_inventing_a_name_is_refused() {
     });
     let (remote, _h) = mock(Mode::Honest, served).await;
     let err = resolve(&local(&dir), "fakebank", snap(&remote).await.as_ref()).unwrap_err();
-    assert!(matches!(err, ResolveError::ResolverDisagrees { ref fields, .. } if fields == &vec!["missing"]));
+    assert!(
+        matches!(err, ResolveError::ResolverDisagrees { ref fields, .. } if fields == &vec!["missing"])
+    );
 }
 
 #[tokio::test]
 async fn resolver_hiding_a_name_is_refused() {
     let dir = tempfile::tempdir().unwrap();
-    let served: Vec<Record> = fixture().into_iter().filter(|r| r.name != "astanavoter").collect();
+    let served: Vec<Record> = fixture()
+        .into_iter()
+        .filter(|r| r.name != "astanavoter")
+        .collect();
     let (remote, _h) = mock(Mode::Honest, served).await;
     let err = resolve(&local(&dir), "astanavoter", snap(&remote).await.as_ref()).unwrap_err();
     assert!(matches!(err, ResolveError::ResolverDisagrees { .. }));
@@ -158,7 +185,13 @@ async fn resolver_hiding_a_name_is_refused() {
 async fn unregistered_and_unsynced_are_refusals() {
     let dir = tempfile::tempdir().unwrap();
     let err = resolve(&local(&dir), "nobodyhere", None).unwrap_err();
-    assert!(matches!(err, ResolveError::NotRegistered { verified_at_height: HEIGHT, .. }));
+    assert!(matches!(
+        err,
+        ResolveError::NotRegistered {
+            verified_at_height: HEIGHT,
+            ..
+        }
+    ));
 
     let fresh = LocalRegistry::open(TESTNET, dir.path().join("fresh.sqlite")).unwrap();
     let err = resolve(&fresh, "almatymeetup", None).unwrap_err();
@@ -175,7 +208,14 @@ async fn a_record_the_two_checks_disagree_on_is_refused() {
     let rec = fixture().remove(0);
     reg.mark_disputed_for_test(&rec.name, &rec.txid, rec.height);
     let err = resolve(&reg, &rec.name, None).unwrap_err();
-    assert!(matches!(err, ResolveError::Disputed { engine: true, zns_verify: false, .. }));
+    assert!(matches!(
+        err,
+        ResolveError::Disputed {
+            engine: true,
+            zns_verify: false,
+            ..
+        }
+    ));
     // Other names are unaffected.
     assert!(resolve(&reg, "astanavoter", None).is_ok());
     let (checked, disputed) = reg.second_opinion().unwrap();
@@ -202,7 +242,12 @@ fn records_newer_than_local_sync_are_pending_not_alarms() {
 fn a_registry_file_for_another_network_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("r.sqlite");
-    drop(LocalRegistry::with_records_for_test(TESTNET, &path, &fixture(), HEIGHT));
+    drop(LocalRegistry::with_records_for_test(
+        TESTNET,
+        &path,
+        &fixture(),
+        HEIGHT,
+    ));
     assert!(LocalRegistry::open(crate::networks::MAINNET, &path).is_err());
 }
 
@@ -212,7 +257,11 @@ fn pinned_keys_decode_for_their_networks() {
     for net in [crate::networks::MAINNET, TESTNET] {
         let ufvk = seer_sync::UnifiedFullViewingKey::decode(&net.network, net.registry_ufvk)
             .expect("pinned UFVK decodes");
-        assert!(ufvk.orchard().is_some(), "{} key has an Orchard component", net.name);
+        assert!(
+            ufvk.orchard().is_some(),
+            "{} key has an Orchard component",
+            net.name
+        );
         let _: Network = net.network;
     }
 }
@@ -234,20 +283,31 @@ async fn snapshot_with_any_transport_and_a_bounded_page_count() {
                        "height": r.height, "last_action": r.last_action, "expires_at": r.expires_at})
             })
             .collect();
-        json!({"jsonrpc":"2.0","id":1,"result": rows}).to_string().into_bytes()
+        json!({"jsonrpc":"2.0","id":1,"result": rows})
+            .to_string()
+            .into_bytes()
     };
     let status_req = request_body("status", None);
     let answer = |full: bool| {
         let status = status.to_string().into_bytes();
         let status_req = status_req.clone();
         move |body: Vec<u8>| {
-            let out = if body == status_req { status.clone() } else { page(if full { PAGE } else { 3 }) };
+            let out = if body == status_req {
+                status.clone()
+            } else {
+                page(if full { PAGE } else { 3 })
+            };
             async move { Ok::<_, RemoteError>(out) }
         }
     };
-    let snap = snapshot_with("mem://resolver", answer(false)).await.expect("snapshot");
+    let snap = snapshot_with("mem://resolver", answer(false))
+        .await
+        .expect("snapshot");
     assert_eq!(snap.records.len(), 3);
-    assert_eq!(snap.status.viewing_key.as_deref(), Some(TESTNET.registry_ufvk));
+    assert_eq!(
+        snap.status.viewing_key.as_deref(),
+        Some(TESTNET.registry_ufvk)
+    );
     // A resolver that always returns a full page is cut off, not followed forever.
     let endless = snapshot_with("mem://resolver", answer(true)).await;
     assert!(matches!(endless, Err(RemoteError::Malformed(_))));
@@ -257,10 +317,18 @@ async fn snapshot_with_any_transport_and_a_bounded_page_count() {
 fn a_snapshot_with_the_wrong_sha256_is_refused_before_use() {
     let dir = tempfile::tempdir().unwrap();
     let snap = dir.path().join("snap.sqlite");
-    drop(LocalRegistry::with_records_for_test(TESTNET, &snap, &fixture(), HEIGHT));
+    drop(LocalRegistry::with_records_for_test(
+        TESTNET,
+        &snap,
+        &fixture(),
+        HEIGHT,
+    ));
     let target = dir.path().join("run.sqlite");
     let err = LocalRegistry::open_from_snapshot(TESTNET, &snap, &"0".repeat(64), &target).err();
-    assert!(matches!(err, Some(crate::local::LocalError::SnapshotHash { .. })));
+    assert!(matches!(
+        err,
+        Some(crate::local::LocalError::SnapshotHash { .. })
+    ));
     assert!(!target.exists(), "nothing installed");
 
     use sha2::{Digest, Sha256};
@@ -283,17 +351,29 @@ async fn a_lookalike_claimed_earlier_shadows_the_newer_name() {
         last_action: "claim".into(),
         expires_at: "none".into(),
     });
-    let reg = LocalRegistry::with_records_for_test(TESTNET, &dir.path().join("r.sqlite"), &records, HEIGHT);
+    let reg = LocalRegistry::with_records_for_test(
+        TESTNET,
+        &dir.path().join("r.sqlite"),
+        &records,
+        HEIGHT,
+    );
     reg.add_claim_event_for_test("almatymeetup", 4_756_701);
     reg.add_claim_event_for_test("a1matymeetup", HEIGHT - 5);
 
     let attacker = resolve(&reg, "a1matymeetup", None).expect("registered");
-    let shadows: Vec<_> = attacker.shadowed_by_older().iter().map(|l| l.name.clone()).collect();
+    let shadows: Vec<_> = attacker
+        .shadowed_by_older()
+        .iter()
+        .map(|l| l.name.clone())
+        .collect();
     assert_eq!(shadows, vec!["almatymeetup".to_string()]);
 
     let original = resolve(&reg, "almatymeetup", None).expect("registered");
     assert_eq!(original.lookalikes.len(), 1, "warned about the newcomer");
-    assert!(original.shadowed_by_older().is_empty(), "the original is not shadowed");
+    assert!(
+        original.shadowed_by_older().is_empty(),
+        "the original is not shadowed"
+    );
 
     match resolve(&reg, "a1matymeetupp", None) {
         Err(ResolveError::NotRegistered { did_you_mean, .. }) => {
@@ -309,7 +389,10 @@ fn offline_answers_carry_their_height_and_refuse_when_stale() {
     use std::time::Duration;
     let dir = tempfile::tempdir().unwrap();
     let reg = local(&dir);
-    assert!(matches!(reg.fresh_enough(Duration::from_secs(3600)), Err(LocalError::NeverSynced)));
+    assert!(matches!(
+        reg.fresh_enough(Duration::from_secs(3600)),
+        Err(LocalError::NeverSynced)
+    ));
     reg.set_last_sync_for_test(HEIGHT, 600);
     let (height, age) = reg.fresh_enough(Duration::from_secs(3600)).expect("fresh");
     assert_eq!(height, HEIGHT);

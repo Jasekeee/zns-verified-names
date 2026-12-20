@@ -41,6 +41,8 @@ divergent interpretation of the protocol.
    admission test fail if the two verdicts ever differ, except where a test
    declares the divergence (`an_update_that_also_spends_an_anchor_is_admitted`,
    README Findings F1).
+6. **Formatting.** `cargo fmt` reflowed `core.rs` (line breaks only), so a
+   plain diff against upstream shows layout changes too.
 
 All 41 vendored unit tests pass.
 

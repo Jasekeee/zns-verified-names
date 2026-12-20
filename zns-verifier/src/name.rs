@@ -35,7 +35,10 @@ pub fn normalize(input: &str) -> Result<String, NameError> {
     if bare.len() > MAX_NAME_LEN {
         return Err(NameError::TooLong);
     }
-    if let Some(c) = bare.chars().find(|c| !(c.is_ascii_lowercase() || c.is_ascii_digit())) {
+    if let Some(c) = bare
+        .chars()
+        .find(|c| !(c.is_ascii_lowercase() || c.is_ascii_digit()))
+    {
         return Err(NameError::BadChar(c));
     }
     Ok(bare.to_string())

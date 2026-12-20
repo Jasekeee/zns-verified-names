@@ -24,7 +24,10 @@ enum ModeArg {
 }
 
 #[derive(Parser)]
-#[command(name = "mock-resolver", about = "Local ZNS resolver stand-in: honest, evil, wrongkey or down")]
+#[command(
+    name = "mock-resolver",
+    about = "Local ZNS resolver stand-in: honest, evil, wrongkey or down"
+)]
 struct Args {
     /// Real resolver to snapshot at startup.
     #[arg(long, default_value = "https://light.zcash.me/zns-testnet")]
@@ -56,7 +59,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let records = upstream.all_names().await?;
     // Default: a real, valid address registered to some *other* address than
     // the target's (several names can share one address, so compare addresses).
-    let real = records.iter().find(|r| r.name == args.target).map(|r| r.address.clone());
+    let real = records
+        .iter()
+        .find(|r| r.name == args.target)
+        .map(|r| r.address.clone());
     let evil_address = args.evil_address.clone().unwrap_or_else(|| {
         let preferred = records.iter().filter(|r| r.name == args.evil_from);
         preferred
@@ -70,7 +76,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mode = match args.mode {
         ModeArg::Honest => Mode::Honest,
-        ModeArg::Evil => Mode::Evil { target: args.target.clone(), evil_address },
+        ModeArg::Evil => Mode::Evil {
+            target: args.target.clone(),
+            evil_address,
+        },
         ModeArg::Wrongkey => Mode::WrongKey,
         ModeArg::Down => Mode::Down,
     };
@@ -81,7 +90,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         mode: mode.clone(),
     };
     let (addr, handle) = serve(state, SocketAddr::from(([127, 0, 0, 1], args.port))).await?;
-    eprintln!("mock resolver ({mode:?}) on http://{addr}  (snapshot of {})", args.upstream);
+    eprintln!(
+        "mock resolver ({mode:?}) on http://{addr}  (snapshot of {})",
+        args.upstream
+    );
     handle.await?;
     Ok(())
 }
