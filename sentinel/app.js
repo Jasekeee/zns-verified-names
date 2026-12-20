@@ -200,6 +200,7 @@ function showReceipt(name) {
   S.name = name;
   $("#receipt-slot").innerHTML = receipt(name);
   mountCert($("#receipt-slot"));
+  $("#receipt-actions").hidden = false; // shown with the certificate, so nothing moves under it
   const r = S.by.get(name);
   $$("#receipt-actions .btn").forEach((b) => (b.hidden = !r && b.dataset.act !== "share"));
   $('#receipt-actions [data-act="download"]').href = `api/v1/names/${encodeURIComponent(name)}.json`;

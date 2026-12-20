@@ -6,11 +6,13 @@
 /* EB Garamond (OFL), Latin subset with small caps and old-style figures. Only the upright face is
    shipped; italics use the system's own old-style italic rather than a slanted copy. */
 @font-face { font-family: "EB Garamond"; src: url("fonts/EBGaramond-Latin.woff2") format("woff2"); font-weight: 400 600; font-style: normal; font-display: swap; }
+/* A system serif scaled to EB Garamond's width, so the text does not move when the font arrives. */
+@font-face { font-family: "EB Garamond Fallback"; src: local("Iowan Old Style"), local("Palatino"), local("Palatino Linotype"), local("Georgia"); size-adjust: 86%; ascent-override: 117%; descent-override: 35%; line-gap-override: 0%; }
 @font-face { font-family: "EB Garamond"; src: local("Iowan Old Style Italic"), local("IowanOldStyle-Italic"), local("Palatino Italic"), local("Palatino-Italic"), local("Palatino Linotype Italic"), local("Georgia Italic"), local("Georgia-Italic"); font-style: italic; font-weight: 400 800; }
 @font-face { font-family: "JetBrains Mono"; src: url("fonts/JetBrainsMono-Latin.woff2") format("woff2"); font-weight: 400; font-display: optional; }
 
 :root {
-  --serif: "EB Garamond", "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+  --serif: "EB Garamond", "EB Garamond Fallback", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
   --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 36px; --s7: 56px; --s8: 88px; --s9: 136px;
   --wrap: 1180px;

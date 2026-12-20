@@ -21,9 +21,7 @@ A static site (no backend, no third-party requests) that shows what
 - **Findings.** F1 from the main README.
 
 Ivory and midnight themes, guilloche patterns and a wax seal drawn in code
-(no images), keyboard navigation, reduced-motion support. Lighthouse
-on the local build (Dec 20, no compression): desktop 100 / 100 / 100 / 100,
-mobile 91-93 / 100 / 100 / 100 (performance / accessibility / best practices / SEO).
+(no images), keyboard navigation, reduced-motion support.
 
 ## Where the numbers come from
 
