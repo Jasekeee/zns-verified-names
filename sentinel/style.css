@@ -3,7 +3,10 @@
    hairline accents. A serif for the voice, small caps for labels, a mono for
    addresses and hashes. Guilloche patterns are generated in app.js. */
 
-/* EB Garamond is used when installed or added to fonts/; until then the system old-style serif stands in. */
+/* EB Garamond (OFL), Latin subset with small caps and old-style figures. Only the upright face is
+   shipped; italics use the system's own old-style italic rather than a slanted copy. */
+@font-face { font-family: "EB Garamond"; src: url("fonts/EBGaramond-Latin.woff2") format("woff2"); font-weight: 400 600; font-style: normal; font-display: swap; }
+@font-face { font-family: "EB Garamond"; src: local("Iowan Old Style Italic"), local("IowanOldStyle-Italic"), local("Palatino Italic"), local("Palatino-Italic"), local("Palatino Linotype Italic"), local("Georgia Italic"), local("Georgia-Italic"); font-style: italic; font-weight: 400 800; }
 @font-face { font-family: "JetBrains Mono"; src: url("fonts/JetBrainsMono-Latin.woff2") format("woff2"); font-weight: 400; font-display: optional; }
 
 :root {

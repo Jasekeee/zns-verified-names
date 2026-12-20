@@ -22,8 +22,8 @@ A static site (no backend, no third-party requests) that shows what
 
 Ivory and midnight themes, guilloche patterns and a wax seal drawn in code
 (no images), keyboard navigation, reduced-motion support. Lighthouse
-on the local build (Dec 20): desktop 100 / 100 / 100 / 100, mobile 95 / 100 /
-100 / 100 (performance / accessibility / best practices / SEO).
+on the local build (Dec 20, no compression): desktop 100 / 100 / 100 / 100,
+mobile 91-93 / 100 / 100 / 100 (performance / accessibility / best practices / SEO).
 
 ## Where the numbers come from
 
@@ -59,5 +59,5 @@ python3 -m http.server -d sentinel 8765  # preview at http://127.0.0.1:8765
 ```
 
 `og.png` (the link preview, 1200x630) is a screenshot of the site's first
-screen. Fonts: system old-style serif (EB Garamond if installed) and a
-Latin-only subset of JetBrains Mono (`fonts/`, SIL Open Font License).
+screen. Fonts: Latin-only subsets of EB Garamond and JetBrains Mono (`fonts/`, SIL
+Open Font License); italics use the system's old-style italic.
