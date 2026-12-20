@@ -37,11 +37,11 @@ fi
 step "1. names sync: verify the registry from the chain up to the tip"
 z names sync
 
-step "2. names resolve almatymeetup.zec: chain answer, cross-checked with the resolver's full list fetched over Nym"
-z names resolve almatymeetup.zec
+step "2. names resolve amsterdam.zec: chain answer, cross-checked with the resolver's full list fetched over Nym"
+z names resolve amsterdam.zec
 
 step "3. names whois: which names does the chain bind to this address?"
-z names whois utest1ht8rwfa5jrac5j3yth40n64wlfhm45xnyxhnfgtxv2a6cz2yd3k0cpsupj83qael3zhm7avqtjcrrxkcm378p6xfd5jqav2hzs9d67sc
+z names whois utest15wkva8zqqqhw869u6twg3kkwuqx28q70w3al6zln3unmmnz6t9plxnnphl7h2ypdlyz6xvz7d5y9xqzxvaltczmqajhs6kcstrm9qz50jkt8xf2vsc9th0tzmpmdzg7cy0vggmsxuntjszzvuwjgcdlpgp3r7ey3sg6hhwdp2xtsauzner8gzp69phy53pez5027582adqtpuv3vty7
 
 step "4. send to a name nobody registered"
 z send nobodyhere.zec 1000
@@ -49,7 +49,7 @@ z send nobodyhere.zec 1000
 step "5. send to a lookalike of a name claimed earlier (a squat)"
 z send wizsimtest9b 1000
 
-step "6. send to a typo of a real name"
-z send a1matymeetup 1000
+step "6. send to a lookalike spelling of a real name (rn for m)"
+z send amsterdarn 1000
 
 printf '\nThe watch-only wallet cannot spend. A real testnet payment by name is in README.md (Results).\n'

@@ -14,14 +14,28 @@ screen.
 
 ![A lying name server, the chain's answer, and the refusal](docs/refusal.gif)
 
+**Three approaches to paying a name**
+
+| | 1. Trust the server's list | 2. Private lookup over Nym | **3. This project** |
+|---|---|---|---|
+| Name server sees your IP | yes | no (Nym) | **no** (Nym) |
+| Name server sees which name you look up | no (whole list) | **yes** (one name per query) | **no** (whole list) |
+| A lying or hacked server can redirect your payment | **yes** | **yes** | **no**: the answer is checked against the chain; any disagreement is a refusal |
+| Works when the name server is down | no | no | **yes**, from the local registry |
+
+Footnote: the registry itself is synced from a lightwalletd server directly,
+not over Nym. That server sees your IP and that you download blocks, but not
+which name you look up ([Limitations](#7-limitations)).
+
 | | |
 |---|---|
 | **Zingo challenge** | Zcash Names in zingolib and zingo-cli: private lookups over Nym (`NetworkAccess::post`), send by name, names in payment history (reverse lookup), all checked against the chain. |
 | **Developer tool** | `zns-verifier`: a Rust crate and CLI that any wallet or interface (Zingo PC, Zingo mobile, an explorer) can put under its name lookups as a verification layer. |
 | **Proof** | A real testnet payment by name (below); every testnet (26/26) and mainnet (439/439) name verified against the chain; 0 disagreements between two independent rule checks. |
 
-Video (2:41): see the submission post. · Testnet payment by name:
-[`fe5e909d…5467`](#6-testing) · Findings: [F1](#8-findings)
+Video: see the submission post. · Testnet payments by name:
+[`0c6cc102…a724`](#6-testing) (amsterdam.zec), [`fe5e909d…5467`](#6-testing)
+(almatymeetup.zec) · Findings: [F1](#8-findings)
 
 ## 1. Team
 
@@ -50,24 +64,24 @@ The server rebinds one name (`make demo-video`, real testnet data):
 
 ```text
 ── A wallet that trusts the name server ─────────────────────────────
-  pay almatymeetup.zec  →  utest15wkva8zqqqhw…qtpuv3vty7
+  pay amsterdam.zec  →  utest1rxratlyd0qu2…vxgvl8s35c
 ── zns-verifier: the Zcash chain, checked with the registry's viewing key
-  pay almatymeetup.zec  →  utest1ht8rwfa5jrac…2hzs9d67sc
-  Name Note claim at block 4756701, tx 97de0167b6a57471…
+  pay amsterdam.zec  →  utest15wkva8zqqqhw…qtpuv3vty7
+  Name Note claim at block 4619166, tx aedb4598cdf5323a…
 ── verdict ──────────────────────────────────────────────────────────
-  REFUSED  the server lied about almatymeetup.zec (address). Nothing is sent.
+  REFUSED  the server lied about amsterdam.zec (address). Nothing is sent.
 ```
 
 The same lie in payment history (`whois`):
 
 ```text
 ── A wallet that trusts the name server labels it
-  almatymeetup.zec
   amsterdam.zec
+  wizardtest.zec
 ── zns-verifier: names the chain binds to this address
-  amsterdam.zec  Name Note claim at block 4619166, tx aedb4598cdf5323a…
+  wizardtest.zec  Name Note claim at block 4619166, tx 79040c316f5c1cd0…
 ── verdict ──────────────────────────────────────────────────────────
-  FALSE LABEL  almatymeetup.zec is NOT this address. On chain it belongs to utest1ht8rwfa5jrac…2hzs9d67sc.
+  FALSE LABEL  amsterdam.zec is NOT this address. On chain it belongs to utest15wkva8zqqqhw…qtpuv3vty7.
 ```
 
 zns-verifier keeps the privacy of the full-list download and adds the
@@ -212,7 +226,7 @@ make demo-fast
 `make demo-fast` builds the CLI (a few minutes the first time), then:
 1. syncs the testnet name registry from the chain and audits the public
    name server `light.zcash.me/zns-testnet` against it;
-2. resolves `almatymeetup.zec` from the chain, cross-checked with that server;
+2. resolves `amsterdam.zec` from the chain, cross-checked with that server;
 3. starts a local lying name server that rebinds the name, and shows the
    refusal.
 
@@ -240,10 +254,10 @@ Expected results:
 | Step | Expected output |
 |---|---|
 | `make test` | `test result: ok. 62 passed; 0 failed` |
-| `make demo-fast`, step 1 | `registry key matches pinned: yes`, `two checks ... 0 disagreements`, `summary N verified, 0 alarms` (N grows as people register names: 16 on Dec 19, 22 on Dec 20) |
-| `make demo-fast`, step 2 | the address of `almatymeetup` and `verified on chain: almatymeetup claim at block 4756701 ...; resolver agrees` |
-| `make demo-fast`, step 3 | `REFUSED  the server lied about almatymeetup.zec (address). Nothing is sent.`, then the audit: `MISMATCH ["address"]` and `summary N-1 verified, 1 alarms` |
-| `make wallet-demo` | `names resolve` JSON with `"resolver": "the resolver's list (fetched over Nym) agrees"` (or "resolver not consulted" if Nym is slow); three `Error: REFUSED: ...` lines for `nobodyhere.zec`, `wizsimtest9b` and `a1matymeetup` |
+| `make demo-fast`, step 1 | `registry key matches pinned: yes`, `two checks ... 0 disagreements`, `summary N verified, 0 alarms` (N grows as people register names: 16 on Dec 19, 27 on Dec 20) |
+| `make demo-fast`, step 2 | the address of `amsterdam` and `verified on chain: amsterdam claim at block 4619166 ...; resolver agrees` |
+| `make demo-fast`, step 3 | `REFUSED  the server lied about amsterdam.zec (address). Nothing is sent.`, then the audit: `MISMATCH ["address"]` and `summary N-1 verified, 1 alarms` |
+| `make wallet-demo` | `names resolve` JSON with `"resolver": "the resolver's list (fetched over Nym) agrees"` (or "resolver not consulted" if Nym is slow); three `Error: REFUSED: ...` lines for `nobodyhere.zec`, `wizsimtest9b` and `amsterdarn` (`rn` for `m`) |
 
 | Where | What | Result |
 |---|---|---|
@@ -254,8 +268,31 @@ Expected results:
 
 ### Results from real runs
 
-**End-to-end payment by name on testnet** (Dec 19, 2026), from zingo-cli
-built from this repo:
+**End-to-end payments by name on testnet**, from zingo-cli built from this
+repo. Dec 20, 2026, to `amsterdam.zec`:
+
+```text
+$ zingo-cli --chain testnet --server https://testnet.zec.rocks:443 --waitsync \
+    quicksend amsterdam.zec 10000 "zns-verifier e2e: paid amsterdam.zec by name, checked on chain"
+amsterdam.zec -> utest15wkva8zqqqhw869u6twg3kkwuqx28q70w3al6zln3unmmnz6t9plxnnphl7h2ypdlyz6xvz7d5y9xqzxvaltczmqajhs6kcstrm9qz50jkt8xf2vsc9th0tzmpmdzg7cy0vggmsxuntjszzvuwjgcdlpgp3r7ey3sg6hhwdp2xtsauzner8gzp69phy53pez5027582adqtpuv3vty7
+  (verified on chain: claim at block 4619166, tx aedb4598cdf5323a42c717be19520be57726ee41c24605f4dc2e6872891ce77e;
+   registry verified to 4764784, live; resolver not consulted: resolver unreachable: fetch: client error (Connect))
+{
+  "txids": [
+    "0c6cc10237798d6ec2bfab260bc505cd307b8c5caf2cc5ad925ff5fe0028a724"
+  ],
+  "transmissions": [
+    {
+      "txid": "0c6cc10237798d6ec2bfab260bc505cd307b8c5caf2cc5ad925ff5fe0028a724",
+      "over_mixnet": true,
+      "destination": "testnet.zec.rocks",
+      "rtt_ms": 23782
+    }
+  ]
+}
+```
+
+Dec 19, 2026, to `almatymeetup.zec`:
 
 ```text
 $ zingo-cli --chain testnet --server https://testnet.zec.rocks:443 --waitsync \
@@ -278,11 +315,12 @@ almatymeetup.zec -> utest1ht8rwfa5jrac5j3yth40n64wlfhm45xnyxhnfgtxv2a6cz2yd3k0cp
 }
 ```
 
-The address came from the chain registry. In this run the name server's
-list did not arrive over Nym within 60 s, so the wallet said so and paid on
-the chain's answer alone; the transaction itself was sent through the
-mixnet. Afterwards `names history` labels the paid address with
-`almatymeetup` and `almatyvoter`, both confirmed on chain.
+In both runs the address came from the chain registry. Both times the name
+server's list did not arrive over Nym (a 60 s timeout on Dec 19, a failed
+mixnet connection on Dec 20), so the wallet said so and paid on the chain's
+answer alone; both transactions were sent through the mixnet. Afterwards
+`names history` labels each paid address only with names confirmed on chain:
+`amsterdam` for the first, `almatymeetup` and `almatyvoter` for the second.
 
 **Audits against the chain:**
 

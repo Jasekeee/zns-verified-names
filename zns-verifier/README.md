@@ -41,7 +41,7 @@ let server = RemoteResolver::new(TESTNET.default_resolvers[0], Duration::from_se
     .snapshot()
     .await
     .ok(); // an unreachable server is fine: the answer comes from the chain
-let answer = resolve(&local, "almatymeetup.zec", server.as_ref())?; // Err = do not pay
+let answer = resolve(&local, "amsterdam.zec", server.as_ref())?; // Err = do not pay
 ```
 
 `snapshot_with(url, post)` takes the server's list over any transport; the

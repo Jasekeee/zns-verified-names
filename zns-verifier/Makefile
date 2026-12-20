@@ -2,7 +2,7 @@
 NET ?= testnet
 DB  ?= .run/zns-$(NET).sqlite
 BIN := target/release
-NAME ?= almatymeetup
+NAME ?= amsterdam
 
 .PHONY: build test demo demo-fast demo-video verify clean
 build:

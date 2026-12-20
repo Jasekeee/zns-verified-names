@@ -6,7 +6,7 @@ set -u
 cd "$(dirname "$0")/../zns-verifier"
 BIN=target/release
 PAUSE="${DEMO_PAUSE:-3}"
-NAME="${NAME:-almatymeetup}"
+NAME="${NAME:-amsterdam}"
 DB=.run/video-testnet.sqlite
 SNAP=snapshots/zns-testnet.sqlite
 SHA="$(cat snapshots/zns-testnet.sha256)"

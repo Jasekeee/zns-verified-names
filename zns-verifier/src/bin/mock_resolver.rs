@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! mock-resolver --upstream https://light.zcash.me/zns-testnet --mode evil \
-//!     --target almatymeetup --port 8090
+//!     --target amsterdam --port 8090
 //! ```
 
 use std::net::SocketAddr;
@@ -33,11 +33,16 @@ struct Args {
     #[arg(long, value_enum, default_value = "honest")]
     mode: ModeArg,
     /// Name to hijack in evil mode.
-    #[arg(long, default_value = "almatymeetup")]
+    #[arg(long, default_value = "amsterdam")]
     target: String,
-    /// Address served for the target in evil mode (default: another registered name's address).
+    /// Address served for the target in evil mode (default: the address of
+    /// `--evil-from`, else another registered name's address).
     #[arg(long)]
     evil_address: Option<String>,
+    /// Registered name whose address the evil server serves for the target.
+    /// A fixed test name keeps the demo's output the same as new names appear.
+    #[arg(long, default_value = "wizardtest")]
+    evil_from: String,
     /// Local port.
     #[arg(long, default_value_t = 8090)]
     port: u16,
@@ -53,8 +58,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // the target's (several names can share one address, so compare addresses).
     let real = records.iter().find(|r| r.name == args.target).map(|r| r.address.clone());
     let evil_address = args.evil_address.clone().unwrap_or_else(|| {
-        records
-            .iter()
+        let preferred = records.iter().filter(|r| r.name == args.evil_from);
+        preferred
+            .chain(records.iter())
             .map(|r| r.address.clone())
             .find(|a| Some(a) != real.as_ref())
             .unwrap_or_else(|| "utest1attackercontrolledaddress".into())
