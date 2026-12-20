@@ -18,7 +18,7 @@ screen.
 |---|---|
 | **Zingo challenge** | Zcash Names in zingolib and zingo-cli: private lookups over Nym (`NetworkAccess::post`), send by name, names in payment history (reverse lookup), all checked against the chain. |
 | **Developer tool** | `zns-verifier`: a Rust crate and CLI that any wallet or interface (Zingo PC, Zingo mobile, an explorer) can put under its name lookups as a verification layer. |
-| **Proof** | A real testnet payment by name (below); every testnet (22/22) and mainnet (439/439) name verified against the chain; 0 disagreements between two independent rule checks. |
+| **Proof** | A real testnet payment by name (below); every testnet (26/26) and mainnet (439/439) name verified against the chain; 0 disagreements between two independent rule checks. |
 
 Video (2:41): see the submission post. · Testnet payment by name:
 [`fe5e909d…5467`](#6-testing) · Findings: [F1](#8-findings)
@@ -290,6 +290,7 @@ mixnet. Afterwards `names history` labels the paid address with
 |---|---|---|---|---|
 | testnet, Dec 19 (to block 4,762,777) | 16 | 16/16 | 22 | 0 |
 | testnet, Dec 20 (to block 4,763,412) | 22 | 22/22 | 28 | 0 |
+| testnet, Dec 20, fresh clone from GitHub (to block 4,764,756) | 26 | 26/26 | 33 | 0 |
 | mainnet, Dec 19 (to block 3,693,583) | 439 | 439/439 | 441 | 0 |
 
 ## 7. Limitations
@@ -329,7 +330,8 @@ mixnet. Afterwards `names history` labels the paid address with
 - **How we found it.** Running both checks side by side on every vendored
   admission scenario. This was the only one where they differ.
 - **On the real chain.** No such transaction exists yet: both checks agree on
-  every Name Note transaction (testnet 22/22, mainnet 441/441, Dec 19, 2026).
+  every Name Note transaction (testnet 33/33 on Dec 20, mainnet 441/441 on
+  Dec 19, 2026).
   The mint spends an anchor only for a claim
   ([zns-mint `main.rs` @ 55f0d12](https://github.com/zcashme/zns-mint/blob/55f0d1227c6ba0a1daf37bd4b60e73107e9634d8/mint/src/main.rs#L949-L965)),
   so such a transaction would mean a mint bug or a leaked registry key.
@@ -371,8 +373,11 @@ Built for Zcash Build Weekend (Dec 2026).
 
 - **The author** chose the problem, made the design calls (chain as the
   source of truth, refusal on any disagreement, no keys in demos, a fast
-  mode that says what it trusts), ran every testnet step including the
-  payment, and reviewed the outputs, README and video.
+  mode that says what it trusts), set up the test wallet, ran the wallet's
+  name sync on testnet, authorised the payment by name, and reviewed the
+  outputs, README and video.
+- **The payment by name** was run by Claude Code in the author's testnet
+  wallet, with the author's permission (testnet coins only, no keys printed).
 - **Claude Code (Anthropic, Claude Opus 5.5)** wrote most of the code: the
   `zns-verifier` crate, the zingolib commits, the demo scripts, the ADRs,
   this README, and the video (rendered from real terminal outputs, with a
