@@ -1,6 +1,8 @@
-# Verified Zcash Names for Zingo
+# Verified Zcash Names for Zingo: Nym protects who you're looking up. We verify who you're paying.
 
 **A verification layer any Zcash wallet can plug in: names are checked against the chain, not trusted from a server.**
+
+**Live site: [ZNS Sentinel](https://jasekeee.github.io/zns-verified-names/sentinel/)**: an attack lab, the full mainnet registry checked against the chain, and the findings ([about the data](sentinel/README.md)).
 
 When you send to `alice.zec`, a wallet asks a ZNS name server which address
 that is, and pays whatever comes back. If the server is wrong, hacked or
