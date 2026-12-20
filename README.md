@@ -35,7 +35,7 @@ which name you look up ([Limitations](#7-limitations)).
 | **Developer tool** | `zns-verifier`: a Rust crate and CLI that any wallet or interface (Zingo PC, Zingo mobile, an explorer) can put under its name lookups as a verification layer. |
 | **Proof** | Two real testnet payments by name (below). On Dec 20, 2026 every name was verified against the chain: testnet 27/27 (block 4,764,934, 06:12 UTC) and mainnet 439/439 (block 3,695,828, 06:30 UTC, and confirmed by two lightwalletd servers with `--cross-check`), with 0 disagreements between the two implementations of the admission rules. |
 
-Video: see the submission post. · Testnet payments by name:
+Video: [pitch video, 2:40](https://t.me/zcashkz/595/1717) (Telegram) · Testnet payments by name:
 [`0c6cc102…a724`](#6-testing) (amsterdam.zec), [`fe5e909d…5467`](#6-testing)
 (almatymeetup.zec) · Findings: [F1](#8-findings)
 
