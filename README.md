@@ -1,6 +1,6 @@
 # Verified Zcash Names for Zingo
 
-**A wallet should not believe a name server. This one checks the chain.**
+**A verification layer any Zcash wallet can plug in: names are checked against the chain, not trusted from a server.**
 
 When you send to `alice.zec`, a wallet asks a ZNS name server which address
 that is, and pays whatever comes back. If the server is wrong, hacked or
@@ -36,6 +36,47 @@ which name you look up ([Limitations](#7-limitations)).
 Video: see the submission post. · Testnet payments by name:
 [`0c6cc102…a724`](#6-testing) (amsterdam.zec), [`fe5e909d…5467`](#6-testing)
 (almatymeetup.zec) · Findings: [F1](#8-findings)
+
+## Use it in your wallet
+
+**Rust** (`examples/pay_by_name.rs`, `cargo run --example pay_by_name -- amsterdam.zec`):
+
+```rust
+let local = LocalRegistry::open(TESTNET, "zns-testnet.sqlite")?; // pinned registry UFVK
+local.sync_to_tip(Duration::from_secs(900)).await?;              // Name Notes from the chain
+let server = RemoteResolver::new(TESTNET.default_resolvers[0], Duration::from_secs(20))
+    .snapshot().await.ok();                 // whole list, second opinion; unreachable is fine
+match resolve(&local, &name, server.as_ref()) {
+    Ok(a) if a.safe_to_pay() => println!("pay {}", a.record.address),
+    Ok(a) => println!("ask the user first: {} imitates an older name", a.record.name),
+    Err(refusal) => println!("do not pay: {refusal}"),
+}
+```
+
+**TypeScript / Electron** (any language that can run a process): call the CLI
+with `--json`. Exit code `0` is an answer, `1` a refusal (both print JSON),
+`2` means nothing could be checked.
+
+```ts
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+const run = promisify(execFile);
+
+export async function checkName(name: string) {
+  try {
+    const { stdout } = await run("zns-verifier", ["--network", "mainnet", "resolve", name, "--json"]);
+    return JSON.parse(stdout);                       // { ok: true, safe_to_pay, address, txid, height, ... }
+  } catch (e: any) {
+    if (e.code === 1) return JSON.parse(e.stdout);   // { ok: false, code: "resolver_disagrees" | "not_registered" | ..., message }
+    throw e;                                         // could not check: do not pay
+  }
+}
+// Pay only when ok && safe_to_pay. For history labels: zns-verifier whois <address> --resolver <url> --json
+```
+
+Both snippets were run against testnet: `amsterdam.zec` returns its address,
+`amsterdarn` returns `{"ok": false, "code": "not_registered", "did_you_mean": [amsterdam ...]}`,
+`wizsimtest9b` is `safe_to_pay: false` (it imitates an older name).
 
 ## 1. Team
 
@@ -244,7 +285,7 @@ N** (ADR 0004). `make demo` does the same with nothing trusted but the chain
 ## 6. Testing
 
 ```sh
-make test           # zns-verifier: 62 tests, no network needed, ~10 s after the build
+make test           # zns-verifier: 64 tests, no network needed, ~10 s after the build
 make test-wallet    # zingolib names tests + zingo-cli's 232 tests
 make demo-fast      # live testnet run
 ```
@@ -253,7 +294,7 @@ Expected results:
 
 | Step | Expected output |
 |---|---|
-| `make test` | `test result: ok. 62 passed; 0 failed` |
+| `make test` | `test result: ok. 64 passed; 0 failed` |
 | `make demo-fast`, step 1 | `registry key matches pinned: yes`, `two checks ... 0 disagreements`, `summary N verified, 0 alarms` (N grows as people register names: 16 on Dec 19, 27 on Dec 20) |
 | `make demo-fast`, step 2 | the address of `amsterdam` and `verified on chain: amsterdam claim at block 4619166 ...; resolver agrees` |
 | `make demo-fast`, step 3 | `REFUSED  the server lied about amsterdam.zec (address). Nothing is sent.`, then the audit: `MISMATCH ["address"]` and `summary N-1 verified, 1 alarms` |
@@ -261,7 +302,7 @@ Expected results:
 
 | Where | What | Result |
 |---|---|---|
-| `zns-verifier` | 62 tests: 41 vendored engine tests (each admission test is also a two-check differential test), scenario tests on real testnet records (honest, lying, wrong-key and unreachable server; invented and hidden names; disputed record; snapshot tampering; lookalike squat; stale cache), name and lookalike rules | pass |
+| `zns-verifier` | 64 tests: 41 vendored engine tests (each admission test is also a two-check differential test), scenario tests on real testnet records (honest, lying, wrong-key and unreachable server; invented and hidden names; disputed record; snapshot tampering; lookalike squat; stale cache; JSON answers, refusals and whois labels), name and lookalike rules | pass |
 | zingolib fork | `zingolib-cli` 232 tests, `zingolib` names tests, netutils POST tests (offline + live through Nym) | pass |
 | zingolib fork | `cargo clippy`, `rustfmt`, `dupes-gate` (0 exact, 16 near = ceiling), `complexity-gate` | pass |
 | live | full syncs from the mint birthday on testnet and mainnet; a testnet payment by name | see Results |
