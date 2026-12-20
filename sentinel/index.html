@@ -23,16 +23,28 @@
 
 <section class="hero">
   <h1>Nym protects who you're looking up.<br><span class="gold">We verify who you're paying.</span></h1>
-  <div id="status" class="status" aria-live="polite">Loading the latest report…</div>
+  <div id="status" class="status" aria-live="polite">Saved report: 439/439 mainnet names verified on-chain, block 3,695,703, 2026-12-20 05:49:53 UTC.</div>
 </section>
 
 <main>
   <!-- ATTACK LAB -->
   <section id="tab-lab" class="tab" role="tabpanel">
+    <p class="tab-caption">Attack Lab: pick a name and a lie; see what a server-trusting wallet would pay and what the verifier says.</p>
     <div class="sim-banner">
       <strong>Simulation, precomputed by the real Rust verifier.</strong>
       A local name server was made to lie; <code>zns-verifier</code> was run against it for every mainnet name.
       This page only shows the saved results. Your browser does not check the chain and does not use Nym.
+    </div>
+
+    <div class="verify-yourself">
+      <h2>Verify it yourself</h2>
+      <p>These results come from a real tool. Run it against the chain yourself (needs Rust; the first build takes a few minutes; testnet, read-only, no keys):</p>
+<pre><code>git clone --recursive https://github.com/Jasekeee/zns-verified-names
+cd zns-verified-names
+make demo-fast</code></pre>
+      <p>Real testnet payments by name, made with the Zingo wallet fork after the name was checked on chain and sent over Nym:
+        <a class="mono" href="https://testnet.zcashexplorer.app/transactions/0c6cc10237798d6ec2bfab260bc505cd307b8c5caf2cc5ad925ff5fe0028a724" target="_blank" rel="noopener">0c6cc102…a724 ↗</a> (amsterdam.zec),
+        <a class="mono" href="https://testnet.zcashexplorer.app/transactions/fe5e909d0524dc1e9cf7ced1ac444e60cd60491e13359bd0b4d30289b24a5467" target="_blank" rel="noopener">fe5e909d…5467 ↗</a> (almatymeetup.zec).</p>
     </div>
 
     <form id="lab-form" class="search" autocomplete="off">
@@ -63,6 +75,7 @@
 
   <!-- REGISTRY -->
   <section id="tab-registry" class="tab" role="tabpanel" hidden>
+    <p class="tab-caption">Registry: every mainnet name rebuilt from the chain, with its Name Note transaction and both rule checks.</p>
     <div class="reg-head">
       <div id="reg-summary" class="reg-summary"></div>
       <input id="reg-search" class="reg-search" placeholder="Search names or addresses" spellcheck="false" autocomplete="off">
@@ -83,6 +96,7 @@
 
   <!-- FINDINGS -->
   <section id="tab-findings" class="tab" role="tabpanel" hidden>
+    <p class="tab-caption">Findings: where the two independent rule checks disagree, and why it matters.</p>
     <article class="finding">
       <div class="finding-tag">F1 · found on a test scenario · not seen on chain yet</div>
       <h2>The reference name server and zns-verify disagree on one admission rule</h2>
@@ -97,7 +111,7 @@
       </ul>
       <p><strong>How we found it.</strong> zns-verifier runs both checks side by side on every name transaction and on every
         admission scenario in the vendored tests. This test scenario was the only place they differ.</p>
-      <p><strong>On the real chain.</strong> No such transaction exists yet. <span id="finding-numbers"></span></p>
+      <p><strong>On the real chain.</strong> No such transaction exists yet. <span id="finding-numbers">Both checks agree on all 441 mainnet Name Note transactions (0 disputed), block 3,695,703, 2026-12-20 05:49:53 UTC.</span></p>
       <p><strong>Why it matters.</strong> The mint spends an anchor only for a claim
         (<a href="https://github.com/zcashme/zns-mint/blob/55f0d1227c6ba0a1daf37bd4b60e73107e9634d8/mint/src/main.rs#L949-L965" rel="noopener">zns-mint</a>),
         so such a transaction would mean a mint bug or a leaked registry key: exactly when a verifier is needed.
@@ -110,7 +124,7 @@
 
 <footer class="foot">
   <p>Built on <a href="https://github.com/Jasekeee/zns-verified-names" rel="noopener">zns-verified-names</a>:
-    the <code>zns-verifier</code> crate and a zingolib fork for Zingo. Data: <span id="foot-data"></span>.</p>
+    the <code>zns-verifier</code> crate and a zingolib fork for Zingo. Data: <span id="foot-data">zns-verifier report for mainnet, block 3,695,703, 2026-12-20 05:49:53 UTC, name server https://main.zcashnames.com</span>.</p>
   <p class="muted">This page loads only its own files: no fonts, trackers or third-party requests.
     Links to the block explorer leave this site.</p>
 </footer>
