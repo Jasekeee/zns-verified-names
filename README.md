@@ -25,7 +25,7 @@ Video (2:41): see the submission post. · Testnet payment by name:
 
 ## 1. Team
 
-Solo entry by **Jasekeee** ([GitHub](https://github.com/Jasekeee)), a
+Solo entry by **Jake Medetkhan** (GitHub: [Jasekeee](https://github.com/Jasekeee)), a
 non-developer: problem choice, design decisions, testing on testnet, the
 demo and the video script. The code was written with AI assistants (see
 section 11).
