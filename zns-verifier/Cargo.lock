@@ -3114,6 +3114,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tonic",
  "tracing",
  "tracing-subscriber",
  "zcash_address",

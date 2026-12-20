@@ -36,6 +36,11 @@ function renderStatus() {
     : `<span class="big"><span class="alert-mark">⛔ ALERT</span></span>
        <span>${num(c.alarms)} disagreement(s) between the name server and the chain${m.viewing_key_matches_pinned ? "" : "; the server indexes a different registry key"}${m.disputed.length ? `; ${m.disputed.length} disputed transaction(s)` : ""}</span>
        <span class="sep">·</span><span>${when}</span>`;
+  const x = m.cross_check;
+  if (x && x.agrees) {
+    const hosts = x.servers.map((u) => esc(u.replace(/^https?:\/\//, "").replace(/:\d+$/, ""))).join(", ");
+    el.innerHTML += `<span class="xc">✓ Confirmed by ${x.servers.length} lightwalletd servers (${hosts}) at block <span class="mono">${num(x.height)}</span>: all ${num(x.transactions)} Name Note transactions and the block hash match.</span>`;
+  }
   if (stale) el.innerHTML += `<span class="muted">This is the last saved check, not a live view.</span>`;
   $("#foot-data").innerHTML = `zns-verifier report for ${esc(m.network)}, block ${num(m.verified_to)}, ${utc(m.checked_at)}, name server ${esc(m.resolver)}`;
   $("#finding-numbers").textContent =

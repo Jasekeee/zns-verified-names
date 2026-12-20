@@ -6,6 +6,8 @@ the JSON written here.
 
 1. Registry: `zns-verifier verify --json` syncs the mainnet registry from the
    chain (pinned registry viewing key) and audits the public name server.
+   With --cross-check, every Name Note transaction and the verified block's
+   hash are fetched from two other lightwalletd servers and must match.
    `zns-verifier resolve <name> --json` gives each name's chain record.
    Per-transaction verdicts of the two admission checks are read from the
    verifier's own database (table transition_checks).
@@ -40,6 +42,10 @@ NET = os.environ.get("NET", "mainnet")
 DB = os.environ.get("DB", os.path.join(ZV, f".run/sentinel-{NET}.sqlite"))
 DATA = os.path.join(SITE, "data")
 PORT = int(os.environ.get("PORT", "8093"))
+# --cross-check servers: every Name Note transaction and the verified block's
+# hash must match on each of them (zns-verifier refuses otherwise).
+CROSS_CHECK = os.environ.get(
+    "CROSS_CHECK", "https://zec.rocks:443 https://us.zec.stardust.rest:443").split()
 ATTACKER = "u1simulatedattackeraddress0notarealwallet0doesnotexist"
 EXPLORER = {"mainnet": "https://mainnet.zcashexplorer.app/transactions/",
             "testnet": "https://testnet.zcashexplorer.app/transactions/"}
@@ -155,8 +161,11 @@ def slim(answer):
 
 def main():
     os.makedirs(DATA, exist_ok=True)
-    code, audit, err = cli("verify", "--json", sync=True)
+    xc = [a for url in CROSS_CHECK for a in ("--cross-check", url)]
+    code, audit, err = cli(*xc, "verify", "--json", sync=True)
     assert audit is not None, f"verify failed ({code}): {err[-300:]}"
+    cross = audit.get("cross_check")
+    assert cross and cross["agrees"], f"cross-check did not pass: {json.dumps(audit)[:600]}"
     checked_at = now()
     status, served = public_list(audit["resolver"])
     checks, history = history_and_checks()
@@ -212,6 +221,7 @@ def main():
             "disputed": audit["disputed"], "counts": counts,
             "explorer_tx_url": EXPLORER[NET], "attacker_address": ATTACKER,
             "replay_names": sorted(history), "tool": "zns-verifier",
+            "cross_check": {k: cross[k] for k in ("servers", "height", "block_hash", "transactions", "agrees")},
             "source_commit": subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"],
                                             capture_output=True, text=True).stdout.strip()}
     for fname, obj in (("meta.json", meta), ("registry.json", registry), ("attacks.json", attacks)):

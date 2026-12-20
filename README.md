@@ -33,7 +33,7 @@ which name you look up ([Limitations](#7-limitations)).
 |---|---|
 | **Zingo challenge** | Zcash Names in zingolib and zingo-cli: private lookups over Nym (`NetworkAccess::post`), send by name, names in payment history (reverse lookup), all checked against the chain. |
 | **Developer tool** | `zns-verifier`: a Rust crate and CLI that any wallet or interface (Zingo PC, Zingo mobile, an explorer) can put under its name lookups as a verification layer. |
-| **Proof** | Two real testnet payments by name (below). On Dec 20, 2026 every name was verified against the chain: testnet 27/27 (block 4,764,934, 06:12 UTC) and mainnet 439/439 (block 3,695,703, 05:49 UTC), with 0 disagreements between the two implementations of the admission rules. |
+| **Proof** | Two real testnet payments by name (below). On Dec 20, 2026 every name was verified against the chain: testnet 27/27 (block 4,764,934, 06:12 UTC) and mainnet 439/439 (block 3,695,828, 06:30 UTC, and confirmed by two lightwalletd servers with `--cross-check`), with 0 disagreements between the two implementations of the admission rules. |
 
 Video: see the submission post. · Testnet payments by name:
 [`0c6cc102…a724`](#6-testing) (amsterdam.zec), [`fe5e909d…5467`](#6-testing)
@@ -173,6 +173,28 @@ wallet, when the sync fails) answers from that cache with "verified to
 block N, synced X min ago", and refuses when the cache is older than 24
 hours. A cached answer is never compared with a server.
 
+### Cross-check with other lightwalletd servers (`--cross-check`, off by default)
+
+The registry is synced from one lightwalletd server, which could feed
+fabricated blocks (see the threat model). With `--cross-check URL` (repeat
+it for more servers), after the sync every Name Note transaction the
+registry holds is fetched from each server and must exist there, at the same
+height, carry the note commitment the registry took from it, and be
+byte-identical on every server; each server must also report the registry's
+block hash at the verified height. Anything else is a refusal (exit 1, JSON
+code `chain_sources_disagree`).
+
+```sh
+zns-verifier --network mainnet --cross-check https://zec.rocks:443 \
+  --cross-check https://us.zec.stardust.rest:443 verify
+# cross-check: 441 Name Note transactions and block 3695828 confirmed by 2 lightwalletd server(s)
+```
+
+Checked live on Dec 20: zec.rocks and us.zec.stardust.rest agreed on all 441
+mainnet transactions. A server on the wrong chain (testnet.zec.rocks) was
+refused. `zcash.mysideoftheweb.com` was refused because it was about 11,000
+blocks behind (stuck at 3,684,999): a lagging server is a refusal, not a pass.
+
 ## 3. Zcash integration
 
 | Zcash piece | How it is used |
@@ -235,7 +257,7 @@ flowchart LR
 | ZNS name server operator (malicious, hacked, coerced) | **No**, unless it also controls the lightwalletd server (below) | Answers come from the chain; the server is only compared. |
 | Network attacker between wallet and name server | **No** | Same reason. |
 | A registrant squatting a lookalike name | **Mostly no** | Warning on every lookalike; refusal when the older lookalike is bound elsewhere. |
-| lightwalletd server | **Yes, if the name server agrees with it.** It can hide or delay blocks, and it can feed fabricated blocks: seer-sync checks that blocks link (`prev_hash`) and that note-tree sizes add up, not proof of work or tree roots; the registry's viewing key is public, so anyone can build Name Notes that decrypt with it; and the note-to-memo binding is a public hash. | Caught when the name server's list disagrees with the fabricated chain: that is a refusal. Not caught if both servers lie the same way. Cross-checking a second, independent lightwalletd is future work. |
+| lightwalletd server | **Yes, if the name server agrees with it and `--cross-check` is off.** It can hide or delay blocks, and it can feed fabricated blocks: seer-sync checks that blocks link (`prev_hash`) and that note-tree sizes add up, not proof of work or tree roots; the registry's viewing key is public, so anyone can build Name Notes that decrypt with it; and the note-to-memo binding is a public hash. | Caught when the name server's list disagrees with the fabricated chain: that is a refusal. Not caught if both servers lie the same way. With `--cross-check` (mainnet), a fabricated Name Note is refused unless every cross-check server lies the same way too. |
 | Holder of the registry spending key (the mint's TEE) | **Yes** | The registry *is* that key. This tool proves what the registry wrote, not that the mint was honest. |
 
 Out of scope: a compromised device and a malicious build of this tool.
@@ -287,7 +309,7 @@ N** (ADR 0004). `make demo` does the same with nothing trusted but the chain
 ## 6. Testing
 
 ```sh
-make test           # zns-verifier: 64 tests, no network needed, ~10 s after the build
+make test           # zns-verifier: 67 tests, no network needed, ~10 s after the build
 make test-wallet    # zingo-cli: 231 upstream tests + 1 new; zingolib: 3 new names tests
 make demo-fast      # live testnet run
 ```
@@ -304,7 +326,7 @@ Expected results:
 
 | Where | What | Result |
 |---|---|---|
-| `zns-verifier` | 64 tests: 41 vendored engine tests (each admission test is also a two-check differential test), scenario tests on real testnet records (honest, lying, wrong-key and unreachable server; invented and hidden names; disputed record; snapshot tampering; lookalike squat; stale cache; JSON answers, refusals and whois labels), name and lookalike rules | pass |
+| `zns-verifier` | 67 tests: 41 vendored engine tests (each admission test is also a two-check differential test), scenario tests on real testnet records (honest, lying, wrong-key and unreachable server; invented and hidden names; disputed record; snapshot tampering; lookalike squat; stale cache; JSON answers, refusals and whois labels), `--cross-check` (a fabricated Name Note, another chain, wrong height, missing note commitment, different bytes on two servers), name and lookalike rules | pass |
 | zingolib fork | `zingolib-cli`: 232 tests (231 upstream still pass + 1 new); `zingolib`: 3 new names tests; netutils: 2 new POST tests (one offline, one live through Nym) | pass |
 | zingolib fork | `cargo clippy`, `rustfmt`, `dupes-gate` (0 exact, 16 near = ceiling), `complexity-gate` | pass |
 | live | full syncs from the mint birthday on testnet and mainnet; a testnet payment by name | see Results |
@@ -370,7 +392,7 @@ answer alone; both transactions were sent through the mixnet. Afterwards
 | Network | Names | Name server agrees | Name Note transactions judged by both checks | Disagreements |
 |---|---|---|---|---|
 | testnet, Dec 20, 06:12 UTC (to block 4,764,934) | 27 | 27/27 | 34 | 0 |
-| mainnet, Dec 20, 05:49 UTC (to block 3,695,703) | 439 | 439/439 | 441 | 0 |
+| mainnet, Dec 20, 06:30 UTC (to block 3,695,828), with `--cross-check` against zec.rocks and us.zec.stardust.rest: all 441 transactions and the block hash match | 439 | 439/439 | 441 | 0 |
 
 ## 7. Limitations
 
@@ -382,9 +404,17 @@ answer alone; both transactions were sent through the mixnet. Afterwards
 - **A malicious lightwalletd can feed fake blocks.** seer-sync does not check
   proof of work or note-tree roots, the registry's viewing key is public, and
   the note-to-memo binding is a public hash, so fabricated Name Notes would be
-  accepted. This is caught when the name server's list disagrees (a refusal),
-  not when both servers lie the same way. Cross-checking a second,
-  independent lightwalletd is future work.
+  accepted. Without `--cross-check` this is caught only when the name
+  server's list disagrees (a refusal), not when both servers lie the same way.
+- **`--cross-check` works on mainnet only.** On testnet we found no second
+  public lightwalletd (only testnet.zec.rocks answers), so the testnet demos
+  run without it. It is off by default.
+- **`--cross-check` does not catch hiding.** A server that hides a real,
+  newer Name Note makes the registry answer with the older record; the other
+  servers are only asked about transactions the registry already has. It
+  also does not prove the servers have different operators: it is as strong
+  as the least related pair you choose. It does not check proof of work or
+  note-tree roots either.
 - **The stream gets cut.** During long syncs `testnet.zec.rocks` resets the
   stream with HTTP/2 `ENHANCE_YOUR_CALM` (the server's "too many requests"),
   times out, or stalls with no error. The engine restarts from the last
@@ -416,7 +446,7 @@ answer alone; both transactions were sent through the mixnet. Afterwards
   admission scenario. This was the only one where they differ.
 - **On the real chain.** No such transaction exists yet: both checks agree on
   every Name Note transaction (Dec 20, 2026: testnet 34/34 at block 4,764,934,
-  mainnet 441/441 at block 3,695,703).
+  mainnet 441/441 at block 3,695,828).
   The mint spends an anchor only for a claim
   ([zns-mint `main.rs` @ 55f0d12](https://github.com/zcashme/zns-mint/blob/55f0d1227c6ba0a1daf37bd4b60e73107e9634d8/mint/src/main.rs#L949-L965)),
   so such a transaction would mean a mint bug or a leaked registry key.

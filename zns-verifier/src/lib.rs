@@ -15,6 +15,7 @@
 //!    refuses (fails closed) when a resolver disagrees with the chain.
 
 pub mod audit;
+pub mod crosscheck;
 pub mod local;
 #[cfg(feature = "http-client")]
 pub mod mock;

@@ -369,6 +369,52 @@ impl LocalRegistry {
         ))
     }
 
+    /// The sync checkpoint: height and block hash (internal byte order).
+    pub fn checkpoint(&self) -> Result<Option<(u32, [u8; 32])>, LocalError> {
+        let conn = self.db.lock();
+        let row: (Option<u32>, Option<Vec<u8>>) = conn.query_row(
+            "SELECT sync_height, sync_hash FROM registry_account WHERE id = 0",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(match row {
+            (Some(h), Some(hash)) => <[u8; 32]>::try_from(hash.as_slice()).ok().map(|x| (h, x)),
+            _ => None,
+        })
+    }
+
+    /// Every Name Note transaction the registry admitted, with its height and
+    /// the note commitments taken from it (for `--cross-check`).
+    pub fn name_note_txs(&self) -> Result<Vec<crate::crosscheck::NoteTx>, LocalError> {
+        let conn = self.db.lock();
+        let mut stmt =
+            conn.prepare("SELECT txid, height, cmx FROM name_events ORDER BY height, txid")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, u32>(1)?,
+                r.get::<_, Option<Vec<u8>>>(2)?,
+            ))
+        })?;
+        let mut out: Vec<crate::crosscheck::NoteTx> = Vec::new();
+        for row in rows {
+            let (txid, height, cmx) = row?;
+            let Ok(txid) = <[u8; 32]>::try_from(txid.as_slice()) else {
+                continue;
+            };
+            let cmx = cmx.and_then(|c| <[u8; 32]>::try_from(c.as_slice()).ok());
+            match out.last_mut() {
+                Some(last) if last.txid == txid => last.cmxs.extend(cmx),
+                _ => out.push(crate::crosscheck::NoteTx {
+                    txid,
+                    height,
+                    cmxs: cmx.into_iter().collect(),
+                }),
+            }
+        }
+        Ok(out)
+    }
+
     /// Height of the latest claim of `name`: the start of its current
     /// ownership (updates and sales keep it).
     pub fn claim_height(&self, name: &str) -> Result<Option<u32>, LocalError> {

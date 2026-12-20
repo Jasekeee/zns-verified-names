@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use zns_verifier::audit::{audit, EntryStatus};
+use zns_verifier::crosscheck::{self, CrossCheckReport};
 use zns_verifier::networks::{by_name, ZnsNetwork};
 use zns_verifier::{resolve, whois, LocalRegistry, RemoteResolver, ResolveError};
 
@@ -51,6 +52,11 @@ struct Cli {
     /// Upper bound for a sync, in seconds.
     #[arg(long, default_value_t = 900, global = true)]
     sync_timeout: u64,
+    /// After the sync, fetch every Name Note transaction and the verified
+    /// block's hash from this lightwalletd server (repeat for more servers)
+    /// and refuse unless all agree with the registry. Off by default.
+    #[arg(long = "cross-check", value_name = "LIGHTWALLETD_URL", global = true)]
+    cross_check: Vec<String>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -157,6 +163,64 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         eprintln!("registry verified to block {} (tip {})", out.to, out.tip);
     }
 
+    let mut cross: Option<CrossCheckReport> = None;
+    if !cli.cross_check.is_empty() {
+        if cli.offline {
+            return Err("--cross-check needs the network; it cannot be used with --offline".into());
+        }
+        let report = cross_check(&local, &cli.cross_check).await?;
+        if report.agrees {
+            eprintln!(
+                "cross-check: {} Name Note transactions and block {} confirmed by {} lightwalletd server(s): {}",
+                report.transactions,
+                report.height,
+                report.servers.len(),
+                report.servers.join(", ")
+            );
+            cross = Some(report);
+        } else {
+            let json = matches!(
+                cli.cmd,
+                Cmd::Verify { json: true, .. }
+                    | Cmd::Resolve { json: true, .. }
+                    | Cmd::Whois { json: true, .. }
+            );
+            let message = format!(
+                "lightwalletd servers disagree with the registry at block {}; refusing",
+                report.height
+            );
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "ok": false,
+                        "safe_to_pay": false,
+                        "code": "chain_sources_disagree",
+                        "message": message,
+                        "cross_check": report,
+                    }))?
+                );
+            } else {
+                println!("REFUSED: {message}");
+                for p in report.problems.iter().take(10) {
+                    let who = if p.server.is_empty() {
+                        "servers"
+                    } else {
+                        &p.server
+                    };
+                    println!("  {who}: {}", p.what);
+                }
+                if report.problems.len() > 10 {
+                    println!(
+                        "  … and {} more (use --json for all)",
+                        report.problems.len() - 10
+                    );
+                }
+            }
+            return Ok(ExitCode::from(1));
+        }
+    }
+
     let timeout = Duration::from_secs(20);
     match cli.cmd {
         Cmd::Sync => Ok(ExitCode::SUCCESS),
@@ -165,7 +229,11 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let snapshot = RemoteResolver::new(url, timeout).snapshot().await?;
             let report = audit(&local, &snapshot)?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&report)?);
+                let mut v = serde_json::to_value(&report)?;
+                if let (Some(c), Some(o)) = (&cross, v.as_object_mut()) {
+                    o.insert("cross_check".into(), serde_json::to_value(c)?);
+                }
+                println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
                 println!("resolver   {}", report.resolver);
                 println!(
@@ -525,4 +593,25 @@ fn short(a: &str) -> String {
     } else {
         a.to_string()
     }
+}
+
+/// Runs `--cross-check` against every server, concurrently.
+async fn cross_check(
+    local: &LocalRegistry,
+    servers: &[String],
+) -> Result<CrossCheckReport, Box<dyn std::error::Error>> {
+    let (height, hash) = local
+        .checkpoint()?
+        .ok_or("--cross-check: the registry has not been synced yet")?;
+    let txs = local.name_note_txs()?;
+    eprintln!(
+        "cross-check: asking {} server(s) for block {height} and {} Name Note transactions …",
+        servers.len(),
+        txs.len()
+    );
+    let mut answers = Vec::new();
+    for url in servers {
+        answers.push(crosscheck::ask(url, height, &txs).await);
+    }
+    Ok(crosscheck::compare(height, &hash, &txs, &answers))
 }

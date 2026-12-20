@@ -26,6 +26,9 @@ A static site (no backend, no third-party requests) that shows what
 3. A local lying name server (in `precompute.py`) copies the public list and
    lies one way at a time; `zns-verifier resolve ... --resolver <it> --json`
    is run for every name and every lie. All 880 runs were refused (exit 1).
+4. The step-1 run uses `--cross-check` against two more lightwalletd servers
+   (zec.rocks and us.zec.stardust.rest): every Name Note transaction and the
+   verified block's hash must match on both, or the build stops.
 
 The attacker address is synthetic (`u1simulatedattacker...`), not a real
 wallet. A replayed old address needs a name whose address really changed on
